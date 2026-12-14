@@ -173,10 +173,15 @@ class App(tk.Tk):
         cb.grid(row=0, column=1, sticky="w", pady=3)
         cb.bind("<<ComboboxSelected>>", lambda e: self._refresh_form_fields())
 
+        ttk.Label(form, text="步骤名称:").grid(row=1, column=0, sticky="e", pady=3)
+        self.var_stepname = tk.StringVar()
+        self.ent_stepname = ttk.Entry(form, textvariable=self.var_stepname, width=18)
+        self.ent_stepname.grid(row=1, column=1, sticky="w", pady=3)
+
         self.lbl_xy = ttk.Label(form, text="X / Y 坐标:")
-        self.lbl_xy.grid(row=1, column=0, sticky="e", pady=3)
+        self.lbl_xy.grid(row=2, column=0, sticky="e", pady=3)
         xybox = ttk.Frame(form)
-        xybox.grid(row=1, column=1, sticky="w", pady=3)
+        xybox.grid(row=2, column=1, sticky="w", pady=3)
         self.var_x = tk.StringVar(value="0")
         self.var_y = tk.StringVar(value="0")
         ttk.Spinbox(xybox, from_=-99999, to=99999, width=6, textvariable=self.var_x).pack(side="left")
@@ -185,53 +190,53 @@ class App(tk.Tk):
         self.btn_pick.pack(side="left")
 
         self.lbl_btn = ttk.Label(form, text="鼠标方式:")
-        self.lbl_btn.grid(row=2, column=0, sticky="e", pady=3)
+        self.lbl_btn.grid(row=3, column=0, sticky="e", pady=3)
         self.var_btn = tk.StringVar(value=BUTTON_LABELS["left"])
         self.cbb_btn = ttk.Combobox(form, textvariable=self.var_btn, state="readonly",
                                     values=list(BUTTON_LABELS.values()), width=16)
-        self.cbb_btn.grid(row=2, column=1, sticky="w", pady=3)
+        self.cbb_btn.grid(row=3, column=1, sticky="w", pady=3)
 
         self.lbl_text = ttk.Label(form, text="内容:")
-        self.lbl_text.grid(row=3, column=0, sticky="e", pady=3)
+        self.lbl_text.grid(row=4, column=0, sticky="e", pady=3)
         self.var_text = tk.StringVar()
         self.ent_text = ttk.Entry(form, textvariable=self.var_text, width=24)
-        self.ent_text.grid(row=3, column=1, sticky="w", pady=3)
+        self.ent_text.grid(row=4, column=1, sticky="w", pady=3)
 
         self.lbl_secs = ttk.Label(form, text="等待秒数:")
-        self.lbl_secs.grid(row=4, column=0, sticky="e", pady=3)
+        self.lbl_secs.grid(row=5, column=0, sticky="e", pady=3)
         self.var_secs = tk.StringVar(value="1.0")
         self.ent_secs = ttk.Entry(form, textvariable=self.var_secs, width=10)
-        self.ent_secs.grid(row=4, column=1, sticky="w", pady=3)
+        self.ent_secs.grid(row=5, column=1, sticky="w", pady=3)
 
         self.lbl_img = ttk.Label(form, text="模板图片:")
-        self.lbl_img.grid(row=6, column=0, sticky="e", pady=3)
+        self.lbl_img.grid(row=7, column=0, sticky="e", pady=3)
         self.imgbox = ttk.Frame(form)
-        self.imgbox.grid(row=6, column=1, sticky="w", pady=3)
+        self.imgbox.grid(row=7, column=1, sticky="w", pady=3)
         self.var_img = tk.StringVar()
         ttk.Entry(self.imgbox, textvariable=self.var_img, width=14, state="readonly").pack(side="left")
         ttk.Button(self.imgbox, text="截屏取图", command=self._grab_region).pack(side="left", padx=4)
 
         self.lbl_thresh = ttk.Label(form, text="匹配阈值:")
-        self.lbl_thresh.grid(row=7, column=0, sticky="e", pady=3)
+        self.lbl_thresh.grid(row=8, column=0, sticky="e", pady=3)
         self.var_thresh = tk.StringVar(value="0.9")
         self.ent_thresh = ttk.Entry(form, textvariable=self.var_thresh, width=8)
-        self.ent_thresh.grid(row=7, column=1, sticky="w", pady=3)
+        self.ent_thresh.grid(row=8, column=1, sticky="w", pady=3)
 
         self.lbl_retry = ttk.Label(form, text="重试次数:")
-        self.lbl_retry.grid(row=8, column=0, sticky="e", pady=3)
+        self.lbl_retry.grid(row=9, column=0, sticky="e", pady=3)
         self.var_retry = tk.StringVar(value="3")
         self.ent_retry = ttk.Entry(form, textvariable=self.var_retry, width=8)
-        self.ent_retry.grid(row=8, column=1, sticky="w", pady=3)
+        self.ent_retry.grid(row=9, column=1, sticky="w", pady=3)
 
         self.var_delay = tk.StringVar(value="0.5")
-        ttk.Label(form, text="完成后延迟(秒):").grid(row=5, column=0, sticky="e", pady=3)
-        ttk.Entry(form, textvariable=self.var_delay, width=10).grid(row=5, column=1, sticky="w", pady=3)
+        ttk.Label(form, text="完成后延迟(秒):").grid(row=6, column=0, sticky="e", pady=3)
+        ttk.Entry(form, textvariable=self.var_delay, width=10).grid(row=6, column=1, sticky="w", pady=3)
 
         self.lbl_preview = tk.Label(form, text="（尚无模板）", fg="#999999", bg="#ffffff")
-        self.lbl_preview.grid(row=9, column=0, columnspan=2, pady=(6, 0))
+        self.lbl_preview.grid(row=10, column=0, columnspan=2, pady=(6, 0))
 
         btns = ttk.Frame(form)
-        btns.grid(row=10, column=0, columnspan=2, pady=(10, 2))
+        btns.grid(row=11, column=0, columnspan=2, pady=(10, 2))
         ttk.Button(btns, text="添加为新步骤", command=self._add_step).grid(row=0, column=0, sticky="we", pady=2)
         ttk.Button(btns, text="更新选中步骤", command=self._update_step).grid(row=1, column=0, sticky="we", pady=2)
         ttk.Button(btns, text="删除选中步骤", command=self._delete_step).grid(row=2, column=0, sticky="we", pady=2)
@@ -239,7 +244,7 @@ class App(tk.Tk):
         ttk.Button(btns, text="下移", width=9, command=lambda: self._move_step(1)).grid(row=3, column=0, sticky="e", pady=2)
         ttk.Button(btns, text="试运行选中步骤", command=self._try_run_selected).grid(row=4, column=0, sticky="we", pady=2)
 
-        ttk.Label(form, text="提示：输入文本通过剪贴板\n粘贴，可支持中文。「图像点击」\n先选类型再点「截屏取图」，\n在屏幕上框选要点击的目标。", foreground="#666").grid(row=11, column=0, columnspan=2, sticky="sw", pady=(14, 0))
+        ttk.Label(form, text="提示：输入文本通过剪贴板\n粘贴，可支持中文。「图像点击」\n先选类型再点「截屏取图」，\n在屏幕上框选要点击的目标。", foreground="#666").grid(row=12, column=0, columnspan=2, sticky="sw", pady=(14, 0))
 
         self.status_var = tk.StringVar(value="就绪。添加步骤后按 F9 或点击【开始播放】。")
         ttk.Label(self, textvariable=self.status_var, relief="sunken", anchor="w", padding=(6, 2)).pack(fill="x", side="bottom")
@@ -316,7 +321,8 @@ class App(tk.Tk):
             y1 = y + CARD_H
             self._round_rect(c, x0, y, x1, y1, 12, fill=fill, outline=edge, width=width)
             c.create_rectangle(x0 + 8, y + 10, x0 + 15, y1 - 10, fill=edge, outline=edge)
-            c.create_text(x0 + 26, y + 10, anchor="nw", text=f"{i + 1}. {TYPE_LABELS[s['type']]}",
+            title = s.get("name") or TYPE_LABELS[s["type"]]
+            c.create_text(x0 + 26, y + 10, anchor="nw", text=f"{i + 1}. {title}",
                           font=("Microsoft YaHei UI", 10, "bold"), fill="#333333")
             param = self._summarize(s)
             max_chars = max(8, int((x1 - x0 - (110 if s["type"] == "image" else 42)) / 7.5))
@@ -405,7 +411,9 @@ class App(tk.Tk):
 
     def _collect_form(self):
         t = LABEL2TYPE[self.var_type.get()]
-        s = {"type": t, "delay": max(0.0, self._to_float(self.var_delay.get(), 0.0))}
+        s = {"type": t,
+             "name": self.var_stepname.get().strip(),
+             "delay": max(0.0, self._to_float(self.var_delay.get(), 0.0))}
         if t in ("click", "move"):
             s["x"] = self._to_int(self.var_x.get(), 0)
             s["y"] = self._to_int(self.var_y.get(), 0)
@@ -428,6 +436,7 @@ class App(tk.Tk):
     def _fill_form(self, s):
         self.var_type.set(TYPE_LABELS[s["type"]])
         self._refresh_form_fields()
+        self.var_stepname.set(s.get("name", ""))
         self.var_x.set(str(s.get("x", 0)))
         self.var_y.set(str(s.get("y", 0)))
         self.var_btn.set(BUTTON_LABELS.get(s.get("button", "left"), BUTTON_LABELS["left"]))
@@ -493,10 +502,11 @@ class App(tk.Tk):
             messagebox.showinfo(APP_TITLE, "请先点击左侧步骤卡片选中一个步骤。")
             return
         if self.steps[idx]["type"] == "track":
-            # 轨迹步骤只允许改"完成后延迟"，轨迹本身需重新录制
+            # 轨迹步骤只允许改名称与"完成后延迟"，轨迹本身需重新录制
+            self.steps[idx]["name"] = self.var_stepname.get().strip()
             self.steps[idx]["delay"] = max(0.0, self._to_float(self.var_delay.get(), 0.0))
             self._refresh_tree()
-            self.status_var.set("轨迹步骤已更新延迟（轨迹内容需重新录制生成）。")
+            self.status_var.set("轨迹步骤已更新（轨迹内容需重新录制生成）。")
             return
         s = self._collect_validated()
         if s is None:
@@ -899,13 +909,97 @@ class App(tk.Tk):
             self.status_var.set("未录到任何鼠标操作，已取消。")
             self._log("录制取消（无内容）")
             return
-        dur = points[-1][0] / 1000.0
-        s = {"type": "track", "points": points, "clicks": clicks, "delay": 0.5}
-        self.steps.append(s)
-        self._sel_idx = len(self.steps) - 1
+        segments = self._split_track_by_clicks(points, clicks)
+        if not segments:
+            self.status_var.set("未录到有效内容，已取消。")
+            return
+        names = self._ask_segment_names(segments)
+        if names is None:
+            self.status_var.set("录制已丢弃。")
+            self._log("录制丢弃")
+            return
+        added = 0
+        for name, sg in zip(names, segments):
+            self.steps.append({"type": "track", "name": name,
+                               "points": sg["points"], "clicks": sg["clicks"], "delay": 0.5})
+            added += 1
+        self._sel_idx = len(self.steps) - added
         self._refresh_tree()
-        self.status_var.set(f"录制完成：{len(points)} 个移动点 / {len(clicks)} 次点击 / {dur:.1f} 秒，已添加「轨迹回放」卡片。")
-        self._log(f"录制完成: {len(points)}点 {len(clicks)}击 {dur:.1f}秒")
+        self.status_var.set(f"录制完成：已按点击切分为 {added} 个轨迹步骤，可逐个点击编辑。")
+        self._log(f"录制完成: {len(points)}点 {len(clicks)}击 → {added} 段")
+
+    @staticmethod
+    def _split_track_by_clicks(points, clicks):
+        """按点击把轨迹切段：每段 = 从上次点击后移动到本次点击位置 + 该次点击；
+        最后一段为末次点击之后的收尾移动（无点击）。"""
+        segments = []
+        pi = 1
+        seg_pts = [points[0]] if points else []
+        for t, x, y, b in clicks:
+            while pi < len(points) and points[pi][0] <= t:
+                seg_pts.append(points[pi])
+                pi += 1
+            seg_pts.append([t, x, y])
+            segments.append({"points": seg_pts, "clicks": [[t, x, y, b]]})
+            seg_pts = [[t, x, y]]
+        while pi < len(points):
+            seg_pts.append(points[pi])
+            pi += 1
+        if len(seg_pts) > 1:
+            segments.append({"points": seg_pts, "clicks": []})
+        return [sg for sg in segments if sg["clicks"] or len(sg["points"]) > 1]
+
+    def _ask_segment_names(self, segments):
+        """命名对话框：为每段轨迹填自定义名称。返回名称列表；取消返回 None。"""
+        top = tk.Toplevel(self)
+        top.title("命名轨迹段")
+        top.transient(self)
+        top.grab_set()
+        top.attributes("-topmost", True)
+        ttk.Label(top, text=f"录制完成：按点击切分为 {len(segments)} 段，为每段起个名字：",
+                  padding=(12, 8)).pack(anchor="w")
+        wrap = ttk.Frame(top)
+        wrap.pack(fill="both", expand=True, padx=12)
+        if len(segments) > 8:
+            inner = tk.Canvas(wrap, highlightthickness=0, height=280)
+            sb = ttk.Scrollbar(wrap, orient="vertical", command=inner.yview)
+            holder = ttk.Frame(inner)
+            inner.create_window((0, 0), window=holder, anchor="nw")
+            holder.bind("<Configure>", lambda e: inner.configure(scrollregion=inner.bbox("all")))
+            inner.configure(yscrollcommand=sb.set)
+            inner.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            inner.bind("<MouseWheel>", lambda e: inner.yview_scroll(-1 * int(e.delta / 120 * 8), "units"))
+            parent = holder
+        else:
+            parent = wrap
+        entries = []
+        for i, sg in enumerate(segments, 1):
+            if sg["clicks"]:
+                _t, x, y, b = sg["clicks"][0]
+                desc = f"{BUTTON_LABELS.get(b, b)} @ ({x}, {y})"
+            else:
+                desc = "仅移动（无点击）"
+            ttk.Label(parent, text=f"段{i} · {desc}").grid(row=i - 1, column=0, sticky="w", pady=4, padx=(0, 8))
+            var = tk.StringVar(value=f"轨迹{i}")
+            ttk.Entry(parent, textvariable=var, width=22).grid(row=i - 1, column=1, sticky="w", pady=4)
+            entries.append(var)
+        result = []
+        done = {"v": False}
+
+        def confirm():
+            result.extend(v.get().strip() or f"轨迹{i + 1}" for i, v in enumerate(entries))
+            done["v"] = True
+            top.destroy()
+
+        bf = ttk.Frame(top, padding=(10, 8))
+        bf.pack(fill="x")
+        ttk.Button(bf, text="全部添加到流程", command=confirm).pack(side="right")
+        ttk.Button(bf, text="取消（丢弃录制）", command=top.destroy).pack(side="right", padx=6)
+        top.update_idletasks()
+        top.geometry(f"+{self.winfo_rootx() + 140}+{self.winfo_rooty() + 90}")
+        self.wait_window(top)
+        return result if done["v"] else None
 
     # ---------------- 图像识别点击 ----------------
     def _find_on_screen(self, path, thresh=None):
@@ -1007,7 +1101,7 @@ class App(tk.Tk):
                 for i, s in enumerate(steps, 1):
                     if not self.running:
                         return
-                    label = f"步骤{i}({TYPE_LABELS[s['type']]})"
+                    label = f"步骤{i}({s.get('name') or TYPE_LABELS[s['type']]})"
                     self.status_q.put(f"第 {lp + 1}/{loops} 轮 · {label}：{self._summarize(s)}")
                     try:
                         self._exec_step(s)
