@@ -1,0 +1,13 @@
+# 运行时生成的文件
+run.log
+debug_last_match.png
+__pycache__/
+*.pyc
+
+# PyInstaller 构建产物
+build/
+dist/
+*.spec
+
+# 运行数据库
+flows.db

@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "click",
+      "delay": 0.5,
+      "x": 1804,
+      "y": 372,
+      "button": "left"
+    },
+    {
+      "type": "image",
+      "delay": 0.5,
+      "path": "C:\\Users\\wangjm\\WorkBuddy\\2026-11-10-14-33-09\\MouseFlowHelper\\templates\\ddc9a29f36.png",
+      "threshold": 0.9,
+      "button": "left",
+      "retries": 3,
+      "retry_wait": 1.0
+    },
+    {
+      "type": "image",
+      "delay": 0.5,
+      "path": "C:\\Users\\wangjm\\WorkBuddy\\2026-11-10-14-33-09\\MouseFlowHelper\\templates\\1b923ba2ed.png",
+      "threshold": 0.9,
+      "button": "left",
+      "retries": 3,
+      "retry_wait": 1.0
+    },
+    {
+      "type": "image",
+      "delay": 3.0,
+      "path": "C:\\Users\\wangjm\\WorkBuddy\\2026-11-10-14-33-09\\MouseFlowHelper\\templates\\5940b8a10b.png",
+      "threshold": 0.9,
+      "button": "left",
+      "retries": 3,
+      "retry_wait": 1.0
+    }
+  ]
+}
