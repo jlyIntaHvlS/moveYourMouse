@@ -68,7 +68,7 @@ moveYourMouse/
 └── flows.db            # 流程数据库——运行时位于 %APPDATA%\moveYourMouse
 ```
 
-运行时自动生成：`run.log`（执行日志）、`debug_last_match.png`（匹配标注图）、`flows.db`（流程数据库，存于 `%APPDATA%\moveYourMouse`，更新程序不会重置）。
+运行时自动生成：`run.log`（执行日志）、`debug_last_match.png`（匹配标注图）、`flows.db`（流程数据库）与 `settings.json`（界面语言）——均存于 `%APPDATA%\moveYourMouse`，更新程序不会重置。
 
 ## License
 

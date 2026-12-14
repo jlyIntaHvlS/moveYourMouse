@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""moveYourMouse —— 可定制鼠标/键盘自动化流程
+"""moveYourMouse —— customizable mouse/keyboard automation flows
 
-功能：
-- 步骤类型：鼠标点击 / 鼠标移动 / 图像点击 / 输入文本 / 按键 / 等待
-- 步骤列表为圆角卡片：点击卡片载入右侧编辑，拖动卡片换位，图像步骤显示模板缩略图
-- 每个步骤可设置"完成后延迟"秒数
-- 选取坐标：移动鼠标到目标位置，单击左键确认（实时显示坐标），Esc 或右键取消
-- 图像点击：截屏框选模板，屏幕匹配相似度≥阈值后点击，支持多尺度/重试/DPI 坐标换算
-- 全局热键：F9 开始播放，F10 停止；鼠标移到屏幕左上角紧急中止
-- 流程存储：SQLite 数据库（flows.db，同目录），支持命名保存/加载/删除，自动迁移旧 JSON
-- 执行全程写入 run.log，图像匹配结果存 debug_last_match.png
+Features:
+- Step types: mouse click / mouse move / image click / type text / press keys / wait
+- Step list as rounded cards: click to edit, drag to reorder, thumbnails for image steps
+- Per-step "delay after" seconds
+- Coordinate picking: move the mouse, left-click to confirm (live coordinates), Esc/right-click to cancel
+- Image click: screen-capture a template, click when similarity >= threshold, multi-scale / retries / DPI aware
+- Global hotkeys: F9 start, F10 stop; move mouse to the top-left corner for emergency stop
+- Flows stored in SQLite (flows.db), named save/load/delete, auto-migrates legacy JSON
+- Full execution log in run.log, image match debug image in debug_last_match.png
+- UI languages: English (default) / 中文 / Français — switchable in-app, persisted across restarts
 """
 import ctypes
 import json
@@ -18,6 +19,7 @@ import os
 import queue
 import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -50,8 +52,9 @@ from pynput import mouse as pmouse
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.05
 
-MOVE_DURATION = 0.1  # 鼠标移动统一 100ms 内完成
-# 打包成 exe 后 __file__ 指向临时解压目录，日志/模板/数据库必须跟随 exe 所在目录
+MOVE_DURATION = 0.1  # all mouse moves finish within 100ms
+# When packaged as exe, __file__ points to the temp extraction dir;
+# logs/templates/db must follow the exe directory
 if getattr(sys, "frozen", False):
     APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
 else:
@@ -59,19 +62,311 @@ else:
 TEMPLATE_DIR = os.path.join(APP_DIR, "templates")
 LOG_PATH = os.path.join(APP_DIR, "run.log")
 DEBUG_IMG = os.path.join(APP_DIR, "debug_last_match.png")
-# 数据库放在固定的用户数据目录，与 exe 位置解耦——更新/移动 exe 不会重置流程库
+# Keep the flow database in a fixed user-data directory, decoupled from the exe
+# location — updating/moving the exe never resets your flows
 _data_root = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
 DATA_DIR = os.path.join(_data_root, "moveYourMouse")
 DB_PATH = os.path.join(DATA_DIR, "flows.db")
+SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
 
-APP_TITLE = "moveYourMouse 鼠标流程助手"
-TYPE_LABELS = {"click": "鼠标点击", "move": "鼠标移动", "image": "图像点击",
-               "text": "输入文本", "key": "按键", "wait": "等待", "track": "轨迹回放"}
-LABEL2TYPE = {v: k for k, v in TYPE_LABELS.items()}
-# 表单里可选的类型（track 只能通过录制生成）
+# ---------------- i18n ----------------
+LANG_CHOICES = ("en", "zh", "fr")
+LANG_DISPLAY = {"en": "English", "zh": "中文", "fr": "Français"}
+LANG_D2K = {v: k for k, v in LANG_DISPLAY.items()}
+
+
+def _load_settings():
+    try:
+        with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_setting(key, value):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        st = _load_settings()
+        st[key] = value
+        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+LANG = _load_settings().get("lang", "en")
+if LANG not in LANG_CHOICES:
+    LANG = "en"
+
+STRINGS = {
+    "en": {
+        "app_title": "moveYourMouse Mouse Flow Helper",
+        "type_click": "Mouse Click", "type_move": "Mouse Move", "type_image": "Image Click",
+        "type_text": "Type Text", "type_key": "Press Keys", "type_wait": "Wait", "type_track": "Track Replay",
+        "btn_left": "Left Click", "btn_double": "Double Click", "btn_right": "Right Click",
+        "start_play": "▶ Start", "stop": "■ Stop", "hint_hotkeys": "(F9=Start  F10=Stop  Esc=Stop recording)  ",
+        "rec": "● Record", "stop_rec": "■ Stop recording (Esc)",
+        "skip_on_error": "Skip errors", "loops": "Loops: ",
+        "clear_all": "Clear all", "flow_name": "  Flow name:", "default_flow": "My Flow",
+        "save_db": "Save", "existing_flows": " Saved flows:", "load": "Load", "delete": "Delete",
+        "stored_note": "  (flows.db)",
+        "steps_frame": "Steps (click to edit · drag to reorder)", "edit_frame": "Step Editor",
+        "step_type": "Step type:", "step_name": "Step name:", "xy": "X / Y coords:",
+        "pick_coord": "Pick coords", "mouse_button": "Mouse action:", "content": "Content:",
+        "text_content": "Text:", "key_hint": "Keys (e.g. enter / ctrl+s):",
+        "wait_secs": "Wait seconds:", "retry_wait_lbl": "Retry interval (s):",
+        "template": "Template image:", "grab": "Capture", "choose_point": "Click point",
+        "threshold": "Match threshold:", "retries": "Retries:", "delay": "Delay after (s):",
+        "no_template": "(no template yet)", "no_template_hint": "(no template — use Capture)",
+        "click_point": "Click point", "click_point_center": "Click point: template center",
+        "add_step": "Add as new step", "update_step": "Update selected", "delete_step": "Delete selected",
+        "move_up": "Up", "move_down": "Down", "try_run": "Test selected step",
+        "tip_text": "Tip: text is typed via clipboard\npaste (supports any language).\nFor Image Click: pick the type,\nthen Capture and drag a box\naround the target on screen.",
+        "status_ready": "Ready. Add steps, then press F9 or click ▶ Start.",
+        "need_template_msg": "Capture a template image first (Capture button).",
+        "choose_point_title": "Choose click position",
+        "click_on_zoom": "Click the desired position on the zoomed image:",
+        "current_point": "Current click point: ({}, {})", "selected_point": "Selected: ({}, {})",
+        "ok": "OK",
+        "track_info": "Track steps are created with the ● Record button: operate the mouse, then press Esc to finish recording.",
+        "img_need_grab": "Image Click needs a template — click Capture first.",
+        "empty_text": "Text is empty.", "empty_key": "Keys are empty (e.g. enter / ctrl+s).",
+        "select_card": "Click a step card on the left to select it first.",
+        "track_updated": "Track step updated (the track itself must be re-recorded).",
+        "confirm_clear": "Clear all steps?",
+        "pick_title": "Pick coordinates",
+        "pick_prompt": "Move the mouse to the target, left-click to confirm; press Esc to cancel.\nCurrent: ({}, {})",
+        "coord_selected": "Coordinates set: ({}, {})",
+        "grab_hint": "Hold left button and drag to box-select the target, release to capture; press Esc to cancel",
+        "too_small": "Selection too small — cancelled.",
+        "grab_failed": "Capture failed: {}",
+        "template_saved": "Template captured: ({},{}) {}×{} px (click point defaults to center — use Click point to change)",
+        "empty_flow": "The flow is empty — add steps first.",
+        "select_step": "Select a step in the list first.",
+        "playing_stop_first": "A flow is playing — stop it before recording.",
+        "recording_status": "Recording: all mouse moves & clicks are captured; press Esc or click this button to finish.",
+        "rec_progress": "Recording… {} move points / {} clicks captured",
+        "rec_empty": "Nothing recorded — cancelled.",
+        "rec_invalid": "No valid content recorded — cancelled.",
+        "name_segs_title": "Name track segments",
+        "name_segs_prompt": "Recording done: split into {} segments by clicks — name each one:",
+        "move_only": "Move only (no click)",
+        "seg_label": "Segment {}", "track_default": "Track {}",
+        "add_all": "Add all to flow", "cancel_discard": "Cancel (discard)",
+        "rec_done_status": "Recording done: split into {} track steps — click each card to edit.",
+        "tpl_read_failed": "Cannot read template image: {}",
+        "tpl_solid": "Template is nearly solid color with no usable features; recapture it",
+        "track_empty": "Track data is empty — re-record",
+        "tpl_missing": "Template image not found: {}",
+        "img_match_ok": "Image matched: {} — clicked ({}, {}).",
+        "img_nomatch_hard": "Template cannot match (corrupt or featureless image) — recapture it",
+        "img_nomatch": "No target with similarity ≥{} (best {}, see debug_last_match.png)",
+        "countdown": "Starting in {}s (move mouse to the top-left corner for emergency stop)…",
+        "step_label": "Step {}({})", "round_msg": "Round {}/{} · {}: {}",
+        "failsafe": "Emergency stop triggered (mouse at top-left corner).",
+        "step_error": "{} failed: {}", "skipped_cont": " — skipped, continuing with next steps.",
+        "not_skipped": " (Skip errors unchecked — flow stopped)",
+        "play_done": "Playback finished ({} round(s)).",
+        "exec_error": "Execution error: {}",
+        "db_init_failed": "Failed to initialize the flow database: {}\nPath: {}",
+        "need_name": "Enter a flow name first.",
+        "overwrite": "Flow \"{}\" already exists. Overwrite?",
+        "flow_saved": "Flow \"{}\" saved ({} steps).",
+        "choose_load": "Pick a flow from the Saved flows dropdown first.",
+        "not_found": "No flow named \"{}\" in the database.",
+        "flow_loaded": "Loaded flow \"{}\": {} steps.",
+        "choose_delete": "Pick a flow from the Saved flows dropdown first.",
+        "confirm_delete": "Delete flow \"{}\"? This cannot be undone.",
+        "flow_deleted": "Flow \"{}\" deleted.",
+        "move_to": "Move to ({}, {})",
+        "img_summary": "Image[{}] ≥{}{} {} retry {}",
+        "center": "center", "secs_sum": "{} s",
+        "track_summary": "Track {} pts / {} clicks / {} s",
+        "lang_restart": "Language changed. The application will restart to apply it.",
+    },
+    "zh": {
+        "app_title": "moveYourMouse 鼠标流程助手",
+        "type_click": "鼠标点击", "type_move": "鼠标移动", "type_image": "图像点击",
+        "type_text": "输入文本", "type_key": "按键", "type_wait": "等待", "type_track": "轨迹回放",
+        "btn_left": "左键单击", "btn_double": "双击", "btn_right": "右键单击",
+        "start_play": "▶ 开始播放", "stop": "■ 停止", "hint_hotkeys": "(F9=开始  F10=停止  Esc=停止录制)  ",
+        "rec": "● 录制", "stop_rec": "■ 停止录制 (Esc)",
+        "skip_on_error": "出错跳过继续", "loops": "循环次数: ",
+        "clear_all": "清空全部", "flow_name": "  流程名称:", "default_flow": "我的流程",
+        "save_db": "保存到数据库", "existing_flows": " 已有流程:", "load": "加载", "delete": "删除",
+        "stored_note": "  (存于 flows.db)",
+        "steps_frame": "流程步骤（点击编辑 · 拖动换位）", "edit_frame": "步骤编辑",
+        "step_type": "步骤类型:", "step_name": "步骤名称:", "xy": "X / Y 坐标:",
+        "pick_coord": "选取坐标", "mouse_button": "鼠标方式:", "content": "内容:",
+        "text_content": "文本内容:", "key_hint": "按键(如 enter / ctrl+s):",
+        "wait_secs": "等待秒数:", "retry_wait_lbl": "重试间隔(秒):",
+        "template": "模板图片:", "grab": "截屏取图", "choose_point": "选点击位置",
+        "threshold": "匹配阈值:", "retries": "重试次数:", "delay": "完成后延迟(秒):",
+        "no_template": "（尚无模板）", "no_template_hint": "（尚无模板，点「截屏取图」）",
+        "click_point": "点击点", "click_point_center": "点击点: 模板中心",
+        "add_step": "添加为新步骤", "update_step": "更新选中步骤", "delete_step": "删除选中步骤",
+        "move_up": "上移", "move_down": "下移", "try_run": "试运行选中步骤",
+        "tip_text": "提示：输入文本通过剪贴板\n粘贴，可支持中文。「图像点击」\n先选类型再点「截屏取图」，\n在屏幕上框选要点击的目标。",
+        "status_ready": "就绪。添加步骤后按 F9 或点击【开始播放】。",
+        "need_template_msg": "请先「截屏取图」截取模板。",
+        "choose_point_title": "选择点击位置",
+        "click_on_zoom": "在放大图上单击要点击的位置：",
+        "current_point": "当前点击点: ({}, {})", "selected_point": "已选点击点: ({}, {})",
+        "ok": "确定",
+        "track_info": "「轨迹回放」通过顶部「● 录制」按钮生成，请操作鼠标后按 Esc 结束录制。",
+        "img_need_grab": "图像点击需要先点「截屏取图」截取模板。",
+        "empty_text": "文本内容为空。", "empty_key": "按键内容为空（如 enter / ctrl+s）。",
+        "select_card": "请先点击左侧步骤卡片选中一个步骤。",
+        "track_updated": "轨迹步骤已更新（轨迹内容需重新录制生成）。",
+        "confirm_clear": "确定清空全部步骤？",
+        "pick_title": "选取坐标",
+        "pick_prompt": "移动鼠标到目标位置，单击左键确认；按 Esc 取消。\n当前坐标：({}, {})",
+        "coord_selected": "已选取坐标：({}, {})",
+        "grab_hint": "按住左键拖动框选要点击的目标，松开即完成截取；按 Esc 取消",
+        "too_small": "截取区域太小，已取消。",
+        "grab_failed": "截屏失败：{}",
+        "template_saved": "已截取模板：({},{}) {}×{} 像素（点击点默认模板中心，可点「选点击位置」修改）",
+        "empty_flow": "流程为空，请先添加步骤。",
+        "select_step": "请先在列表中选中一个步骤。",
+        "playing_stop_first": "流程正在播放，请先停止播放再录制。",
+        "recording_status": "录制中：操作鼠标，所有移动与点击将被记录；按 Esc 或点此按钮结束。",
+        "rec_progress": "录制中… 已记录 {} 个移动点 / {} 次点击",
+        "rec_empty": "未录到任何鼠标操作，已取消。",
+        "rec_invalid": "未录到有效内容，已取消。",
+        "name_segs_title": "命名轨迹段",
+        "name_segs_prompt": "录制完成：按点击切分为 {} 段，为每段起个名字：",
+        "move_only": "仅移动（无点击）",
+        "seg_label": "段{}", "track_default": "轨迹{}",
+        "add_all": "全部添加到流程", "cancel_discard": "取消（丢弃录制）",
+        "rec_done_status": "录制完成：已按点击切分为 {} 个轨迹步骤，可逐个点击编辑。",
+        "tpl_read_failed": "无法读取模板图片：{}",
+        "tpl_solid": "模板近乎纯色、无可辨特征，无法可靠定位，请重新截屏取图",
+        "track_empty": "轨迹数据为空，请重新录制",
+        "tpl_missing": "模板图片不存在：{}",
+        "img_match_ok": "图像匹配成功：相似度 {}，已点击 ({}, {})。",
+        "img_nomatch_hard": "模板无法匹配（图片异常或纯色无特征），请重新截屏取图",
+        "img_nomatch": "未找到相似度≥{}的目标（最高 {}，可查看 debug_last_match.png）",
+        "countdown": "{} 秒后开始执行（鼠标移到屏幕左上角可紧急中止）…",
+        "step_label": "步骤{}({})", "round_msg": "第 {}/{} 轮 · {}：{}",
+        "failsafe": "触发紧急中止（鼠标移到屏幕左上角）。",
+        "step_error": "{} 出错：{}", "skipped_cont": " —— 已跳过，继续执行后面步骤。",
+        "not_skipped": "（未勾选「出错跳过继续」，流程停止）",
+        "play_done": "播放完成（共 {} 轮）。",
+        "exec_error": "执行出错：{}",
+        "db_init_failed": "流程数据库初始化失败：{}\n路径：{}",
+        "need_name": "请先填写流程名称。",
+        "overwrite": "流程「{}」已存在，覆盖？",
+        "flow_saved": "流程「{}」已保存（{} 个步骤）。",
+        "choose_load": "请先在「已有流程」下拉框选择要加载的流程。",
+        "not_found": "数据库中没有名为「{}」的流程。",
+        "flow_loaded": "已加载流程「{}」：{} 个步骤。",
+        "choose_delete": "请先在「已有流程」下拉框选择要删除的流程。",
+        "confirm_delete": "确定删除流程「{}」？此操作不可恢复。",
+        "flow_deleted": "流程「{}」已删除。",
+        "move_to": "移动到 ({}, {})",
+        "img_summary": "图像[{}] 相似度≥{}{} {} 重试{}次",
+        "center": "中心", "secs_sum": "{} 秒",
+        "track_summary": "轨迹 {} 点 / {} 击 / {} 秒",
+        "lang_restart": "语言已切换，程序将重启以生效。",
+    },
+    "fr": {
+        "app_title": "moveYourMouse Assistant de flux souris",
+        "type_click": "Clic souris", "type_move": "Déplacer souris", "type_image": "Clic image",
+        "type_text": "Saisir texte", "type_key": "Touches", "type_wait": "Attente", "type_track": "Rejouer trajectoire",
+        "btn_left": "Clic gauche", "btn_double": "Double-clic", "btn_right": "Clic droit",
+        "start_play": "▶ Démarrer", "stop": "■ Arrêter", "hint_hotkeys": "(F9=Démarrer  F10=Arrêter  Échap=Arrêter l'enregistrement)  ",
+        "rec": "● Enregistrer", "stop_rec": "■ Arrêter l'enregistrement (Échap)",
+        "skip_on_error": "Ignorer les erreurs", "loops": "Répétitions: ",
+        "clear_all": "Tout effacer", "flow_name": "  Nom du flux:", "default_flow": "Mon flux",
+        "save_db": "Enregistrer", "existing_flows": " Flux enregistrés:", "load": "Charger", "delete": "Supprimer",
+        "stored_note": "  (flows.db)",
+        "steps_frame": "Étapes (cliquer pour modifier · glisser pour réordonner)", "edit_frame": "Éditeur d'étape",
+        "step_type": "Type d'étape:", "step_name": "Nom de l'étape:", "xy": "Coordonnées X / Y :",
+        "pick_coord": "Choisir coord.", "mouse_button": "Action souris:", "content": "Contenu:",
+        "text_content": "Texte :", "key_hint": "Touches (ex. enter / ctrl+s) :",
+        "wait_secs": "Attente (s) :", "retry_wait_lbl": "Intervalle essai (s) :",
+        "template": "Image modèle :", "grab": "Capture", "choose_point": "Point de clic",
+        "threshold": "Seuil :", "retries": "Essais :", "delay": "Délai après (s) :",
+        "no_template": "(pas encore de modèle)", "no_template_hint": "(pas de modèle — utilisez Capture)",
+        "click_point": "Point de clic", "click_point_center": "Point de clic : centre du modèle",
+        "add_step": "Ajouter comme nouvelle étape", "update_step": "Mettre à jour la sélection", "delete_step": "Supprimer la sélection",
+        "move_up": "Monter", "move_down": "Descendre", "try_run": "Tester l'étape sélectionnée",
+        "tip_text": "Astuce : le texte est saisi via le presse-papiers\n(colle, toutes langues). Pour un Clic image :\nchoisissez le type, puis Capture,\net encadrez la cible à l'écran.",
+        "status_ready": "Prêt. Ajoutez des étapes puis appuyez sur F9 ou cliquez sur ▶ Démarrer.",
+        "need_template_msg": "Capturez d'abord une image modèle (bouton Capture).",
+        "choose_point_title": "Choisir la position du clic",
+        "click_on_zoom": "Cliquez la position souhaitée sur l'image agrandie :",
+        "current_point": "Point de clic actuel : ({}, {})", "selected_point": "Choisi : ({}, {})",
+        "ok": "OK",
+        "track_info": "Les étapes de trajectoire se créent avec ● Enregistrer : manipulez la souris puis appuyez sur Échap pour terminer.",
+        "img_need_grab": "Le clic image nécessite un modèle — cliquez d'abord sur Capture.",
+        "empty_text": "Le texte est vide.", "empty_key": "Les touches sont vides (ex. enter / ctrl+s).",
+        "select_card": "Cliquez d'abord une carte d'étape à gauche pour la sélectionner.",
+        "track_updated": "Étape de trajectoire mise à jour (la trajectoire doit être réenregistrée).",
+        "confirm_clear": "Effacer toutes les étapes ?",
+        "pick_title": "Choisir des coordonnées",
+        "pick_prompt": "Déplacez la souris vers la cible, clic gauche pour confirmer ; Échap pour annuler.\nPosition actuelle : ({}, {})",
+        "coord_selected": "Coordonnées définies : ({}, {})",
+        "grab_hint": "Maintenez le bouton gauche et glissez pour encadrer la cible, relâchez pour capturer ; Échap pour annuler",
+        "too_small": "Sélection trop petite — annulé.",
+        "grab_failed": "Échec de la capture : {}",
+        "template_saved": "Modèle capturé : ({},{}) {}×{} px (point de clic par défaut : centre — modifiable via Point de clic)",
+        "empty_flow": "Le flux est vide — ajoutez d'abord des étapes.",
+        "select_step": "Sélectionnez d'abord une étape dans la liste.",
+        "playing_stop_first": "Un flux est en cours — arrêtez-le avant d'enregistrer.",
+        "recording_status": "Enregistrement : tous les mouvements et clics sont capturés ; Échap ou ce bouton pour terminer.",
+        "rec_progress": "Enregistrement… {} points / {} clics capturés",
+        "rec_empty": "Rien d'enregistré — annulé.",
+        "rec_invalid": "Aucun contenu valide — annulé.",
+        "name_segs_title": "Nommer les segments",
+        "name_segs_prompt": "Enregistrement terminé : découpé en {} segments par clics — nommez chacun :",
+        "move_only": "Déplacement seul (sans clic)",
+        "seg_label": "Segment {}", "track_default": "Trajectoire {}",
+        "add_all": "Tout ajouter au flux", "cancel_discard": "Annuler (abandonner)",
+        "rec_done_status": "Terminé : découpé en {} étapes de trajectoire — cliquez chaque carte pour l'éditer.",
+        "tpl_read_failed": "Impossible de lire l'image modèle : {}",
+        "tpl_solid": "Le modèle est presque uni, sans caractéristiques exploitables ; recapturez-le",
+        "track_empty": "Données de trajectoire vides — réenregistrez",
+        "tpl_missing": "Image modèle introuvable : {}",
+        "img_match_ok": "Image trouvée : {} — clic sur ({}, {}).",
+        "img_nomatch_hard": "Le modèle ne peut correspondre (image corrompue ou unie) — recapturez-le",
+        "img_nomatch": "Aucune cible ≥{} (meilleur {}, voir debug_last_match.png)",
+        "countdown": "Départ dans {} s (souris en haut à gauche pour arrêt d'urgence)…",
+        "step_label": "Étape {}({})", "round_msg": "Tour {}/{} · {} : {}",
+        "failsafe": "Arrêt d'urgence déclenché (souris en haut à gauche).",
+        "step_error": "{} a échoué : {}", "skipped_cont": " — ignoré, poursuite des étapes suivantes.",
+        "not_skipped": " (Ignorer les erreurs non coché — flux arrêté)",
+        "play_done": "Lecture terminée ({} tour(s)).",
+        "exec_error": "Erreur d'exécution : {}",
+        "db_init_failed": "Échec d'initialisation de la base de flux : {}\nChemin : {}",
+        "need_name": "Saisissez d'abord un nom de flux.",
+        "overwrite": "Le flux « {} » existe déjà. Le remplacer ?",
+        "flow_saved": "Flux « {} » enregistré ({} étapes).",
+        "choose_load": "Choisissez d'abord un flux dans la liste des flux enregistrés.",
+        "not_found": "Aucun flux nommé « {} » dans la base.",
+        "flow_loaded": "Flux « {} » chargé : {} étapes.",
+        "choose_delete": "Choisissez d'abord un flux dans la liste des flux enregistrés.",
+        "confirm_delete": "Supprimer le flux « {} » ? Opération irréversible.",
+        "flow_deleted": "Flux « {} » supprimé.",
+        "move_to": "Déplacer vers ({}, {})",
+        "img_summary": "Image[{}] ≥{}{} {} essai {}",
+        "center": "centre", "secs_sum": "{} s",
+        "track_summary": "Trajectoire {} pts / {} clics / {} s",
+        "lang_restart": "Langue modifiée. L'application va redémarrer pour l'appliquer.",
+    },
+}
+
+
+def S(key):
+    return STRINGS[LANG][key]
+
+
+APP_TITLE = S("app_title")
+TYPE_LABELS = {"click": S("type_click"), "move": S("type_move"), "image": S("type_image"),
+               "text": S("type_text"), "key": S("type_key"), "wait": S("type_wait"), "track": S("type_track")}
+# 表单里可选的类型（track 只能通过录制生成）；var_type/var_btn 直接存 key，跨语言稳定
 FORM_TYPES = ("click", "move", "image", "text", "key", "wait")
-BUTTON_LABELS = {"left": "左键单击", "double": "双击", "right": "右键单击"}
-LABEL2BUTTON = {v: k for k, v in BUTTON_LABELS.items()}
+BUTTON_LABELS = {"left": S("btn_left"), "double": S("btn_double"), "right": S("btn_right")}
 
 # 卡片外观（浅色主题）
 CARD_H = 58
@@ -120,38 +415,43 @@ class App(tk.Tk):
     def _build_ui(self):
         bar = ttk.Frame(self, padding=(8, 6))
         bar.pack(fill="x")
-        self.btn_start = ttk.Button(bar, text="▶ 开始播放", command=self._start_run)
+        self.btn_start = ttk.Button(bar, text=S("start_play"), command=self._start_run)
         self.btn_start.pack(side="right")
-        self.btn_stop = ttk.Button(bar, text="■ 停止", command=self._stop_run, state="disabled")
+        self.btn_stop = ttk.Button(bar, text=S("stop"), command=self._stop_run, state="disabled")
         self.btn_stop.pack(side="right", padx=4)
-        ttk.Label(bar, text="(F9=开始  F10=停止  Esc=停止录制)  ").pack(side="right")
-        self.btn_rec = ttk.Button(bar, text="● 录制", command=self._toggle_record)
+        ttk.Label(bar, text=S("hint_hotkeys")).pack(side="right")
+        self.btn_rec = ttk.Button(bar, text=S("rec"), command=self._toggle_record)
         self.btn_rec.pack(side="right", padx=6)
         self.var_skip = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bar, text="出错跳过继续", variable=self.var_skip).pack(side="right", padx=6)
-        ttk.Label(bar, text="循环次数: ").pack(side="right")
+        ttk.Checkbutton(bar, text=S("skip_on_error"), variable=self.var_skip).pack(side="right", padx=6)
+        ttk.Label(bar, text=S("loops")).pack(side="right")
         self.var_loops = tk.StringVar(value="1")
         ttk.Spinbox(bar, from_=1, to=9999, width=5, textvariable=self.var_loops).pack(side="right")
+        self.var_lang = tk.StringVar(value=LANG_DISPLAY[LANG])
+        cbb_lang = ttk.Combobox(bar, textvariable=self.var_lang, state="readonly",
+                                values=[LANG_DISPLAY[k] for k in LANG_CHOICES], width=9)
+        cbb_lang.pack(side="left")
+        cbb_lang.bind("<<ComboboxSelected>>", self._change_lang)
 
         bar2 = ttk.Frame(self, padding=(8, 0, 8, 6))
         bar2.pack(fill="x")
-        ttk.Button(bar2, text="清空全部", command=self._clear_all).pack(side="left")
-        ttk.Label(bar2, text="  流程名称:").pack(side="left")
-        self.var_flowname = tk.StringVar(value="我的流程")
+        ttk.Button(bar2, text=S("clear_all"), command=self._clear_all).pack(side="left")
+        ttk.Label(bar2, text=S("flow_name")).pack(side="left")
+        self.var_flowname = tk.StringVar(value=S("default_flow"))
         ttk.Entry(bar2, textvariable=self.var_flowname, width=14).pack(side="left")
-        ttk.Button(bar2, text="保存到数据库", command=self._save_workflow).pack(side="left", padx=4)
-        ttk.Label(bar2, text=" 已有流程:").pack(side="left")
+        ttk.Button(bar2, text=S("save_db"), command=self._save_workflow).pack(side="left", padx=4)
+        ttk.Label(bar2, text=S("existing_flows")).pack(side="left")
         self.cbb_flows = ttk.Combobox(bar2, state="readonly", width=14, values=[])
         self.cbb_flows.pack(side="left")
-        ttk.Button(bar2, text="加载", command=self._load_workflow).pack(side="left", padx=4)
-        ttk.Button(bar2, text="删除", command=self._delete_workflow).pack(side="left")
-        ttk.Label(bar2, text="  (存于同目录 flows.db)").pack(side="left")
+        ttk.Button(bar2, text=S("load"), command=self._load_workflow).pack(side="left", padx=4)
+        ttk.Button(bar2, text=S("delete"), command=self._delete_workflow).pack(side="left")
+        ttk.Label(bar2, text=S("stored_note")).pack(side="left")
 
         main = ttk.Frame(self, padding=(8, 0, 8, 4))
         main.pack(fill="both", expand=True)
 
         # 左侧：流程卡片（点击编辑 · 拖动换位）
-        left = ttk.LabelFrame(main, text="流程步骤（点击编辑 · 拖动换位）", padding=4)
+        left = ttk.LabelFrame(main, text=S("steps_frame"), padding=4)
         left.pack(side="left", fill="both", expand=True)
         self.flow = tk.Canvas(left, bg="#f4f4f4", highlightthickness=0, yscrollincrement=1)
         self.flow_vsb = ttk.Scrollbar(left, orient="vertical", command=self.flow.yview)
@@ -167,22 +467,22 @@ class App(tk.Tk):
         self.flow.bind("<Configure>", lambda e: self._refresh_tree())
 
         # 右侧：步骤编辑区
-        form = ttk.LabelFrame(main, text="步骤编辑", padding=8)
+        form = ttk.LabelFrame(main, text=S("edit_frame"), padding=8)
         form.pack(side="right", fill="y", padx=(8, 0))
 
-        ttk.Label(form, text="步骤类型:").grid(row=0, column=0, sticky="e", pady=3)
-        self.var_type = tk.StringVar(value=TYPE_LABELS["click"])
+        ttk.Label(form, text=S("step_type")).grid(row=0, column=0, sticky="e", pady=3)
+        self.var_type = tk.StringVar(value="click")
         cb = ttk.Combobox(form, textvariable=self.var_type, state="readonly",
                           values=[TYPE_LABELS[k] for k in FORM_TYPES], width=16)
         cb.grid(row=0, column=1, sticky="w", pady=3)
         cb.bind("<<ComboboxSelected>>", lambda e: self._refresh_form_fields())
 
-        ttk.Label(form, text="步骤名称:").grid(row=1, column=0, sticky="e", pady=3)
+        ttk.Label(form, text=S("step_name")).grid(row=1, column=0, sticky="e", pady=3)
         self.var_stepname = tk.StringVar()
         self.ent_stepname = ttk.Entry(form, textvariable=self.var_stepname, width=18)
         self.ent_stepname.grid(row=1, column=1, sticky="w", pady=3)
 
-        self.lbl_xy = ttk.Label(form, text="X / Y 坐标:")
+        self.lbl_xy = ttk.Label(form, text=S("xy"))
         self.lbl_xy.grid(row=2, column=0, sticky="e", pady=3)
         xybox = ttk.Frame(form)
         xybox.grid(row=2, column=1, sticky="w", pady=3)
@@ -190,29 +490,29 @@ class App(tk.Tk):
         self.var_y = tk.StringVar(value="0")
         ttk.Spinbox(xybox, from_=-99999, to=99999, width=6, textvariable=self.var_x).pack(side="left")
         ttk.Spinbox(xybox, from_=-99999, to=99999, width=6, textvariable=self.var_y).pack(side="left", padx=4)
-        self.btn_pick = ttk.Button(xybox, text="选取坐标", command=self._pick_coord)
+        self.btn_pick = ttk.Button(xybox, text=S("pick_coord"), command=self._pick_coord)
         self.btn_pick.pack(side="left")
 
-        self.lbl_btn = ttk.Label(form, text="鼠标方式:")
+        self.lbl_btn = ttk.Label(form, text=S("mouse_button"))
         self.lbl_btn.grid(row=3, column=0, sticky="e", pady=3)
-        self.var_btn = tk.StringVar(value=BUTTON_LABELS["left"])
+        self.var_btn = tk.StringVar(value="left")
         self.cbb_btn = ttk.Combobox(form, textvariable=self.var_btn, state="readonly",
-                                    values=list(BUTTON_LABELS.values()), width=16)
+                                    values=[BUTTON_LABELS[k] for k in ("left", "double", "right")], width=16)
         self.cbb_btn.grid(row=3, column=1, sticky="w", pady=3)
 
-        self.lbl_text = ttk.Label(form, text="内容:")
+        self.lbl_text = ttk.Label(form, text=S("content"))
         self.lbl_text.grid(row=4, column=0, sticky="e", pady=3)
         self.var_text = tk.StringVar()
         self.ent_text = ttk.Entry(form, textvariable=self.var_text, width=24)
         self.ent_text.grid(row=4, column=1, sticky="w", pady=3)
 
-        self.lbl_secs = ttk.Label(form, text="等待秒数:")
+        self.lbl_secs = ttk.Label(form, text=S("wait_secs"))
         self.lbl_secs.grid(row=5, column=0, sticky="e", pady=3)
         self.var_secs = tk.StringVar(value="1.0")
         self.ent_secs = ttk.Entry(form, textvariable=self.var_secs, width=10)
         self.ent_secs.grid(row=5, column=1, sticky="w", pady=3)
 
-        self.lbl_img = ttk.Label(form, text="模板图片:")
+        self.lbl_img = ttk.Label(form, text=S("template"))
         self.lbl_img.grid(row=7, column=0, sticky="e", pady=3)
         self.imgbox = ttk.Frame(form)
         self.imgbox.grid(row=7, column=1, sticky="w", pady=3)
@@ -220,49 +520,49 @@ class App(tk.Tk):
         self.var_cx = tk.StringVar(value="")
         self.var_cy = tk.StringVar(value="")
         ttk.Entry(self.imgbox, textvariable=self.var_img, width=14, state="readonly").pack(side="left")
-        ttk.Button(self.imgbox, text="截屏取图", command=self._grab_region).pack(side="left", padx=2)
-        ttk.Button(self.imgbox, text="选点击位置", command=self._choose_click_point).pack(side="left", padx=2)
+        ttk.Button(self.imgbox, text=S("grab"), command=self._grab_region).pack(side="left", padx=2)
+        ttk.Button(self.imgbox, text=S("choose_point"), command=self._choose_click_point).pack(side="left", padx=2)
 
-        self.lbl_thresh = ttk.Label(form, text="匹配阈值:")
+        self.lbl_thresh = ttk.Label(form, text=S("threshold"))
         self.lbl_thresh.grid(row=8, column=0, sticky="e", pady=3)
         self.var_thresh = tk.StringVar(value="0.9")
         self.ent_thresh = ttk.Entry(form, textvariable=self.var_thresh, width=8)
         self.ent_thresh.grid(row=8, column=1, sticky="w", pady=3)
 
-        self.lbl_retry = ttk.Label(form, text="重试次数:")
+        self.lbl_retry = ttk.Label(form, text=S("retries"))
         self.lbl_retry.grid(row=9, column=0, sticky="e", pady=3)
         self.var_retry = tk.StringVar(value="3")
         self.ent_retry = ttk.Entry(form, textvariable=self.var_retry, width=8)
         self.ent_retry.grid(row=9, column=1, sticky="w", pady=3)
 
         self.var_delay = tk.StringVar(value="0.5")
-        ttk.Label(form, text="完成后延迟(秒):").grid(row=6, column=0, sticky="e", pady=3)
+        ttk.Label(form, text=S("delay")).grid(row=6, column=0, sticky="e", pady=3)
         ttk.Entry(form, textvariable=self.var_delay, width=10).grid(row=6, column=1, sticky="w", pady=3)
 
         pf = ttk.Frame(form)
         pf.grid(row=10, column=0, columnspan=2, pady=(6, 0))
-        self.lbl_preview = tk.Label(pf, text="（尚无模板）", fg="#999999", bg="#ffffff")
+        self.lbl_preview = tk.Label(pf, text=S("no_template"), fg="#999999", bg="#ffffff")
         self.lbl_preview.pack()
         self.lbl_preview_2 = tk.Label(pf, text="", fg="#666666")
         self.lbl_preview_2.pack()
 
         btns = ttk.Frame(form)
         btns.grid(row=11, column=0, columnspan=2, pady=(10, 2))
-        ttk.Button(btns, text="添加为新步骤", command=self._add_step).grid(row=0, column=0, sticky="we", pady=2)
-        ttk.Button(btns, text="更新选中步骤", command=self._update_step).grid(row=1, column=0, sticky="we", pady=2)
-        ttk.Button(btns, text="删除选中步骤", command=self._delete_step).grid(row=2, column=0, sticky="we", pady=2)
-        ttk.Button(btns, text="上移", width=9, command=lambda: self._move_step(-1)).grid(row=3, column=0, sticky="w", pady=2)
-        ttk.Button(btns, text="下移", width=9, command=lambda: self._move_step(1)).grid(row=3, column=0, sticky="e", pady=2)
-        ttk.Button(btns, text="试运行选中步骤", command=self._try_run_selected).grid(row=4, column=0, sticky="we", pady=2)
+        ttk.Button(btns, text=S("add_step"), command=self._add_step).grid(row=0, column=0, sticky="we", pady=2)
+        ttk.Button(btns, text=S("update_step"), command=self._update_step).grid(row=1, column=0, sticky="we", pady=2)
+        ttk.Button(btns, text=S("delete_step"), command=self._delete_step).grid(row=2, column=0, sticky="we", pady=2)
+        ttk.Button(btns, text=S("move_up"), width=9, command=lambda: self._move_step(-1)).grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Button(btns, text=S("move_down"), width=9, command=lambda: self._move_step(1)).grid(row=3, column=0, sticky="e", pady=2)
+        ttk.Button(btns, text=S("try_run"), command=self._try_run_selected).grid(row=4, column=0, sticky="we", pady=2)
 
-        ttk.Label(form, text="提示：输入文本通过剪贴板\n粘贴，可支持中文。「图像点击」\n先选类型再点「截屏取图」，\n在屏幕上框选要点击的目标。", foreground="#666").grid(row=12, column=0, columnspan=2, sticky="sw", pady=(14, 0))
+        ttk.Label(form, text=S("tip_text"), foreground="#666").grid(row=12, column=0, columnspan=2, sticky="sw", pady=(14, 0))
 
-        self.status_var = tk.StringVar(value="就绪。添加步骤后按 F9 或点击【开始播放】。")
+        self.status_var = tk.StringVar(value=S("status_ready"))
         ttk.Label(self, textvariable=self.status_var, relief="sunken", anchor="w", padding=(6, 2)).pack(fill="x", side="bottom")
         self._refresh_form_fields()
 
     def _refresh_form_fields(self):
-        t = LABEL2TYPE[self.var_type.get()]
+        t = self.var_type.get()
         show = {"xy": t in ("click", "move"), "btn": t in ("click", "image"),
                 "text": t in ("text", "key"), "secs": t in ("wait", "image"),
                 "img": t == "image", "thresh": t == "image", "retry": t == "image"}
@@ -277,8 +577,8 @@ class App(tk.Tk):
                 w.grid()
             else:
                 w.grid_remove()
-        self.lbl_text.config(text="文本内容:" if t == "text" else "按键(如 enter / ctrl+s):")
-        self.lbl_secs.config(text="等待秒数:" if t == "wait" else "重试间隔(秒):")
+        self.lbl_text.config(text=S("text_content") if t == "text" else S("key_hint"))
+        self.lbl_secs.config(text=S("wait_secs") if t == "wait" else S("retry_wait_lbl"))
         if show["img"]:
             self.lbl_preview.pack()
             self.lbl_preview_2.pack()
@@ -313,7 +613,7 @@ class App(tk.Tk):
         try:
             img = Image.open(path).convert("RGB")
         except Exception:
-            self.lbl_preview.config(image="", text="（尚无模板，点「截屏取图」）", fg="#999999", bg="#ffffff")
+            self.lbl_preview.config(image="", text=S("no_template_hint"), fg="#999999", bg="#ffffff")
             return
         w, h = img.size
         pt = self._get_click_point(img.size)
@@ -325,7 +625,10 @@ class App(tk.Tk):
         img.thumbnail((72, 46))
         ph = ImageTk.PhotoImage(img)
         self._preview_ref = ph
-        where = f"点击点 ({pt[0]}, {pt[1]})" if (self.var_cx.get().strip() or self.var_cy.get().strip()) else "点击点: 模板中心"
+        if self.var_cx.get().strip() or self.var_cy.get().strip():
+            where = f"{S('click_point')} ({pt[0]}, {pt[1]})"
+        else:
+            where = S("click_point_center")
         self.lbl_preview.config(image=ph, text="", fg="#999999", bg="#ffffff")
         self.lbl_preview_2.config(text=where, fg="#666666")
 
@@ -344,7 +647,7 @@ class App(tk.Tk):
         try:
             img = Image.open(path).convert("RGB")
         except Exception:
-            messagebox.showinfo(APP_TITLE, "请先「截屏取图」截取模板。")
+            messagebox.showinfo(APP_TITLE, S("need_template_msg"))
             return
         w, h = img.size
         scale = max(2, min(6, 260 // max(1, max(w, h)) or 2))
@@ -352,12 +655,12 @@ class App(tk.Tk):
         pt = self._get_click_point(img.size)
 
         top = tk.Toplevel(self)
-        top.title("选择点击位置")
+        top.title(S("choose_point_title"))
         top.transient(self)
         top.grab_set()
         top.attributes("-topmost", True)
-        ttk.Label(top, text="在放大图上单击要点击的位置：", padding=(8, 4)).pack(anchor="w")
-        cvar = tk.StringVar(value=f"当前点击点: ({pt[0]}, {pt[1]})")
+        ttk.Label(top, text=S("click_on_zoom"), padding=(8, 4)).pack(anchor="w")
+        cvar = tk.StringVar(value=S("current_point").format(pt[0], pt[1]))
         ttk.Label(top, textvariable=cvar, padding=(8, 0)).pack(anchor="w")
         c = tk.Canvas(top, width=disp.width, height=disp.height, highlightthickness=1,
                       highlightbackground="#999999", cursor="crosshair")
@@ -372,7 +675,7 @@ class App(tk.Tk):
             cy = min(max(int(e.y / scale), 0), h - 1)
             self.var_cx.set(str(cx))
             self.var_cy.set(str(cy))
-            cvar.set(f"已选点击点: ({cx}, {cy})")
+            cvar.set(S("selected_point").format(cx, cy))
 
         c.bind("<Button-1>", on_click)
 
@@ -380,7 +683,7 @@ class App(tk.Tk):
             self._update_preview()
             top.destroy()
 
-        ttk.Button(top, text="确定", command=apply).pack(pady=(0, 8))
+        ttk.Button(top, text=S("ok"), command=apply).pack(pady=(0, 8))
         top.update_idletasks()
         top.geometry(f"+{self.winfo_rootx() + 200}+{self.winfo_rooty() + 60}")
 
@@ -491,7 +794,7 @@ class App(tk.Tk):
             return d
 
     def _collect_form(self):
-        t = LABEL2TYPE[self.var_type.get()]
+        t = self.var_type.get()
         s = {"type": t,
              "name": self.var_stepname.get().strip(),
              "delay": max(0.0, self._to_float(self.var_delay.get(), 0.0))}
@@ -499,11 +802,11 @@ class App(tk.Tk):
             s["x"] = self._to_int(self.var_x.get(), 0)
             s["y"] = self._to_int(self.var_y.get(), 0)
         if t == "click":
-            s["button"] = LABEL2BUTTON.get(self.var_btn.get(), "left")
+            s["button"] = self.var_btn.get() if self.var_btn.get() in BUTTON_LABELS else "left"
         if t == "image":
             s["path"] = self.var_img.get().strip()
             s["threshold"] = min(1.0, max(0.5, self._to_float(self.var_thresh.get(), 0.9)))
-            s["button"] = LABEL2BUTTON.get(self.var_btn.get(), "left")
+            s["button"] = self.var_btn.get() if self.var_btn.get() in BUTTON_LABELS else "left"
             s["retries"] = min(20, max(1, self._to_int(self.var_retry.get(), 3)))
             s["retry_wait"] = max(0.0, self._to_float(self.var_secs.get(), 1.0))
             try:
@@ -521,12 +824,12 @@ class App(tk.Tk):
         return s
 
     def _fill_form(self, s):
-        self.var_type.set(TYPE_LABELS[s["type"]])
+        self.var_type.set(s["type"] if s["type"] in TYPE_LABELS else "click")
         self._refresh_form_fields()
         self.var_stepname.set(s.get("name", ""))
         self.var_x.set(str(s.get("x", 0)))
         self.var_y.set(str(s.get("y", 0)))
-        self.var_btn.set(BUTTON_LABELS.get(s.get("button", "left"), BUTTON_LABELS["left"]))
+        self.var_btn.set(s.get("button", "left") if s.get("button", "left") in BUTTON_LABELS else "left")
         self.var_text.set(s.get("text", s.get("key", "")))
         self.var_secs.set(str(s.get("seconds", s.get("retry_wait", 1.0))))
         self.var_img.set(s.get("path", ""))
@@ -540,25 +843,28 @@ class App(tk.Tk):
     def _summarize(s):
         t = s["type"]
         if t == "click":
-            return f"({s.get('x', 0)}, {s.get('y', 0)})  {BUTTON_LABELS.get(s.get('button', 'left'))}"
+            return f"({s.get('x', 0)}, {s.get('y', 0)})  {BUTTON_LABELS.get(s.get('button', 'left'), '')}"
         if t == "move":
-            return f"移动到 ({s.get('x', 0)}, {s.get('y', 0)})"
+            return S("move_to").format(s.get('x', 0), s.get('y', 0))
         if t == "image":
             cx, cy = s.get("cx"), s.get("cy")
-            cpt = f" 点击点({cx},{cy})" if cx is not None else " 点击点:中心"
-            return (f"图像[{os.path.basename(s.get('path', ''))}] 相似度≥{s.get('threshold', 0.9):.0%}{cpt} "
-                    f"{BUTTON_LABELS.get(s.get('button', 'left'))} 重试{s.get('retries', 3)}次")
+            cpt = f" {S('click_point')}({cx},{cy})" if cx is not None else f" {S('click_point')}:{S('center')}"
+            return S("img_summary").format(
+                os.path.basename(s.get('path', '')),
+                f"{s.get('threshold', 0.9):.0%}", cpt,
+                BUTTON_LABELS.get(s.get('button', 'left'), ''),
+                s.get('retries', 3))
         if t == "text":
             txt = s.get("text", "")
             return txt[:40] + ("…" if len(txt) > 40 else "")
         if t == "key":
             return s.get("key", "")
         if t == "wait":
-            return f"{s.get('seconds', 1)} 秒"
+            return S("secs_sum").format(s.get('seconds', 1))
         if t == "track":
             pts = s.get("points", [])
             dur = (pts[-1][0] / 1000.0) if pts else 0
-            return f"轨迹 {len(pts)} 点 / {len(s.get('clicks', []))} 击 / {dur:.1f} 秒"
+            return S("track_summary").format(len(pts), len(s.get('clicks', [])), f"{dur:.1f}")
         return ""
 
     # ---------------- 步骤操作 ----------------
@@ -566,16 +872,16 @@ class App(tk.Tk):
         """收集表单并做前置校验，非法返回 None 并弹窗提示。"""
         s = self._collect_form()
         if s["type"] == "track":
-            messagebox.showinfo(APP_TITLE, "「轨迹回放」通过顶部「● 录制」按钮生成，请操作鼠标后按 Esc 结束录制。")
+            messagebox.showinfo(APP_TITLE, S("track_info"))
             return None
         if s["type"] == "image" and not s.get("path"):
-            messagebox.showwarning(APP_TITLE, "图像点击需要先点「截屏取图」截取模板。")
+            messagebox.showwarning(APP_TITLE, S("img_need_grab"))
             return None
         if s["type"] == "text" and not s.get("text"):
-            messagebox.showwarning(APP_TITLE, "文本内容为空。")
+            messagebox.showwarning(APP_TITLE, S("empty_text"))
             return None
         if s["type"] == "key" and not s.get("key"):
-            messagebox.showwarning(APP_TITLE, "按键内容为空（如 enter / ctrl+s）。")
+            messagebox.showwarning(APP_TITLE, S("empty_key"))
             return None
         return s
 
@@ -590,14 +896,14 @@ class App(tk.Tk):
     def _update_step(self):
         idx = self._selected_index()
         if idx is None:
-            messagebox.showinfo(APP_TITLE, "请先点击左侧步骤卡片选中一个步骤。")
+            messagebox.showinfo(APP_TITLE, S("select_card"))
             return
         if self.steps[idx]["type"] == "track":
             # 轨迹步骤只允许改名称与"完成后延迟"，轨迹本身需重新录制
             self.steps[idx]["name"] = self.var_stepname.get().strip()
             self.steps[idx]["delay"] = max(0.0, self._to_float(self.var_delay.get(), 0.0))
             self._refresh_tree()
-            self.status_var.set("轨迹步骤已更新（轨迹内容需重新录制生成）。")
+            self.status_var.set(S("track_updated"))
             return
         s = self._collect_validated()
         if s is None:
@@ -627,7 +933,7 @@ class App(tk.Tk):
         self._refresh_tree()
 
     def _clear_all(self):
-        if self.steps and not messagebox.askyesno(APP_TITLE, "确定清空全部步骤？"):
+        if self.steps and not messagebox.askyesno(APP_TITLE, S("confirm_clear")):
             return
         self.steps = []
         self._sel_idx = None
@@ -638,7 +944,7 @@ class App(tk.Tk):
         if self._pick_top is not None and self._pick_top.winfo_exists():
             return
         top = tk.Toplevel(self)
-        top.title("选取坐标")
+        top.title(S("pick_title"))
         top.attributes("-topmost", True)
         top.resizable(False, False)
         var = tk.StringVar()
@@ -658,7 +964,7 @@ class App(tk.Tk):
             if not top.winfo_exists():
                 return
             x, y = pyautogui.position()
-            var.set(f"移动鼠标到目标位置，单击左键确认；按 Esc 取消。\n当前坐标：({x}, {y})")
+            var.set(S("pick_prompt").format(x, y))
             top.after(80, poll)
 
         poll()
@@ -680,7 +986,7 @@ class App(tk.Tk):
         self.var_x.set(str(x))
         self.var_y.set(str(y))
         self._pick_close()
-        self.status_var.set(f"已选取坐标：({x}, {y})")
+        self.status_var.set(S("coord_selected").format(x, y))
 
     def _pick_cancel(self):
         self._pick_close()
@@ -713,7 +1019,7 @@ class App(tk.Tk):
         cv = tk.Canvas(top, bg="black", highlightthickness=0, cursor="crosshair")
         cv.pack(fill="both", expand=True)
         cv.create_text(scr.width // 2, 40,
-                       text="按住左键拖动框选要点击的目标，松开即完成截取；按 Esc 取消",
+                       text=S("grab_hint"),
                        fill="white", font=("Microsoft YaHei UI", 14))
         self._grab_top = top
         self._grab_canvas = cv
@@ -754,7 +1060,7 @@ class App(tk.Tk):
         self._grab_close(restore=False)
         if w < 5 or h < 5:
             self._restore_main()
-            self.status_var.set("截取区域太小，已取消。")
+            self.status_var.set(S("too_small"))
             return
         self.after(300, lambda: self._save_grab(x1, y1, w, h))
 
@@ -771,13 +1077,13 @@ class App(tk.Tk):
             self._log(f"模板已保存 {os.path.basename(dst)} 区域({x},{y}) {w}x{h} 截图空间box={box}")
         except Exception as e:
             self._restore_main()
-            messagebox.showerror(APP_TITLE, f"截屏失败：{e}")
+            messagebox.showerror(APP_TITLE, S("grab_failed").format(e))
             return
         self._restore_main()
         self.var_img.set(dst)
         self.var_cx.set("")
         self.var_cy.set("")
-        self.status_var.set(f"已截取模板：({x},{y}) {w}×{h} 像素（点击点默认模板中心，可点「选点击位置」修改）")
+        self.status_var.set(S("template_saved").format(x, y, w, h))
 
     def _restore_main(self):
         try:
@@ -797,6 +1103,27 @@ class App(tk.Tk):
         if restore:
             self._restore_main()
 
+    # ---------------- 语言切换 ----------------
+    def _change_lang(self, _e=None):
+        new = LANG_D2K.get(self.var_lang.get())
+        if not new or new == LANG:
+            return
+        _save_setting("lang", new)
+        if not messagebox.askyesno(APP_TITLE, S("lang_restart")):
+            self.var_lang.set(LANG_DISPLAY[LANG])
+            return
+        exe = sys.executable
+        if getattr(sys, "frozen", False):
+            args = [exe]
+        else:
+            args = [exe, os.path.abspath(sys.argv[0])]
+        try:
+            subprocess.Popen(args, close_fds=True)
+        except Exception:
+            self.var_lang.set(LANG_DISPLAY[LANG])
+            return
+        self._on_close()
+
     # ---------------- 播放 ----------------
     def _on_hotkey(self, key):
         if self._closing:
@@ -812,7 +1139,7 @@ class App(tk.Tk):
     def _start_run(self):
         if self.running or not self.steps:
             if not self.steps:
-                self.status_var.set("流程为空，请先添加步骤。")
+                self.status_var.set(S("empty_flow"))
             return
         try:
             loops = max(1, int(float(self.var_loops.get())))
@@ -831,7 +1158,7 @@ class App(tk.Tk):
     def _try_run_selected(self):
         idx = self._selected_index()
         if idx is None:
-            messagebox.showinfo(APP_TITLE, "请先在列表中选中一个步骤。")
+            messagebox.showinfo(APP_TITLE, S("select_step"))
             return
         if self.running:
             return
@@ -888,7 +1215,7 @@ class App(tk.Tk):
         pts = s.get("points", [])
         clicks = s.get("clicks", [])
         if len(pts) < 2:
-            raise RuntimeError("轨迹数据为空，请重新录制")
+            raise RuntimeError(S("track_empty"))
         events = [(t, "m", (x, y)) for t, x, y in pts[1:]]
         events += [(t, "c", (x, y, b)) for t, x, y, b in clicks]
         events.sort(key=lambda ev: ev[0])
@@ -933,7 +1260,7 @@ class App(tk.Tk):
         if self._recording:
             return
         if self.running:
-            messagebox.showinfo(APP_TITLE, "流程正在播放，请先停止播放再录制。")
+            messagebox.showinfo(APP_TITLE, S("playing_stop_first"))
             return
         self._recording = True
         self._rec_points = []
@@ -941,8 +1268,8 @@ class App(tk.Tk):
         self._rec_t0 = time.time()
         p = pyautogui.position()
         self._rec_points.append([0, p[0], p[1]])
-        self.btn_rec.config(text="■ 停止录制 (Esc)")
-        self.status_var.set("录制中：操作鼠标，所有移动与点击将被记录；按 Esc 或点此按钮结束。")
+        self.btn_rec.config(text=S("stop_rec"))
+        self.status_var.set(S("recording_status"))
         self._log("=== 开始录制 ===")
         self._rec_listener_m = pmouse.Listener(on_click=self._rec_on_click)
         self._rec_listener_k = pkbd.Listener(on_press=self._rec_on_key)
@@ -963,7 +1290,7 @@ class App(tk.Tk):
                 self._rec_points.append([int((time.time() - self._rec_t0) * 1000), p[0], p[1]])
             counter += 1
             if counter % 25 == 0:  # 约每秒更新一次状态
-                self.status_q.put(f"录制中… 已记录 {len(self._rec_points)} 个移动点 / {len(self._rec_clicks)} 次点击")
+                self.status_q.put(S("rec_progress").format(len(self._rec_points), len(self._rec_clicks)))
 
     def _rec_on_click(self, x, y, button, pressed):
         if not pressed or not self._recording:
@@ -996,19 +1323,19 @@ class App(tk.Tk):
         self._rec_listener_k = None
         p = pyautogui.position()
         self._rec_points.append([int((time.time() - self._rec_t0) * 1000), p[0], p[1]])
-        self.btn_rec.config(text="● 录制")
+        self.btn_rec.config(text=S("rec"))
         points, clicks = self._rec_points, self._rec_clicks
         if len(points) < 2 and not clicks:
-            self.status_var.set("未录到任何鼠标操作，已取消。")
+            self.status_var.set(S("rec_empty"))
             self._log("录制取消（无内容）")
             return
         segments = self._split_track_by_clicks(points, clicks)
         if not segments:
-            self.status_var.set("未录到有效内容，已取消。")
+            self.status_var.set(S("rec_invalid"))
             return
         names = self._ask_segment_names(segments)
         if names is None:
-            self.status_var.set("录制已丢弃。")
+            self.status_var.set(S("rec_invalid"))
             self._log("录制丢弃")
             return
         added = 0
@@ -1018,7 +1345,7 @@ class App(tk.Tk):
             added += 1
         self._sel_idx = len(self.steps) - added
         self._refresh_tree()
-        self.status_var.set(f"录制完成：已按点击切分为 {added} 个轨迹步骤，可逐个点击编辑。")
+        self.status_var.set(S("rec_done_status").format(added))
         self._log(f"录制完成: {len(points)}点 {len(clicks)}击 → {added} 段")
 
     @staticmethod
@@ -1045,11 +1372,11 @@ class App(tk.Tk):
     def _ask_segment_names(self, segments):
         """命名对话框：为每段轨迹填自定义名称。返回名称列表；取消返回 None。"""
         top = tk.Toplevel(self)
-        top.title("命名轨迹段")
+        top.title(S("name_segs_title"))
         top.transient(self)
         top.grab_set()
         top.attributes("-topmost", True)
-        ttk.Label(top, text=f"录制完成：按点击切分为 {len(segments)} 段，为每段起个名字：",
+        ttk.Label(top, text=S("name_segs_prompt").format(len(segments)),
                   padding=(12, 8)).pack(anchor="w")
         wrap = ttk.Frame(top)
         wrap.pack(fill="both", expand=True, padx=12)
@@ -1072,23 +1399,23 @@ class App(tk.Tk):
                 _t, x, y, b = sg["clicks"][0]
                 desc = f"{BUTTON_LABELS.get(b, b)} @ ({x}, {y})"
             else:
-                desc = "仅移动（无点击）"
-            ttk.Label(parent, text=f"段{i} · {desc}").grid(row=i - 1, column=0, sticky="w", pady=4, padx=(0, 8))
-            var = tk.StringVar(value=f"轨迹{i}")
+                desc = S("move_only")
+            ttk.Label(parent, text=f"{S('seg_label').format(i)} · {desc}").grid(row=i - 1, column=0, sticky="w", pady=4, padx=(0, 8))
+            var = tk.StringVar(value=S("track_default").format(i))
             ttk.Entry(parent, textvariable=var, width=22).grid(row=i - 1, column=1, sticky="w", pady=4)
             entries.append(var)
         result = []
         done = {"v": False}
 
         def confirm():
-            result.extend(v.get().strip() or f"轨迹{i + 1}" for i, v in enumerate(entries))
+            result.extend(v.get().strip() or S("track_default").format(i + 1) for i, v in enumerate(entries))
             done["v"] = True
             top.destroy()
 
         bf = ttk.Frame(top, padding=(10, 8))
         bf.pack(fill="x")
-        ttk.Button(bf, text="全部添加到流程", command=confirm).pack(side="right")
-        ttk.Button(bf, text="取消（丢弃录制）", command=top.destroy).pack(side="right", padx=6)
+        ttk.Button(bf, text=S("add_all"), command=confirm).pack(side="right")
+        ttk.Button(bf, text=S("cancel_discard"), command=top.destroy).pack(side="right", padx=6)
         top.update_idletasks()
         top.geometry(f"+{self.winfo_rootx() + 140}+{self.winfo_rooty() + 90}")
         self.wait_window(top)
@@ -1103,9 +1430,9 @@ class App(tk.Tk):
         screen = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
         tpl_img = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
         if tpl_img is None:
-            raise RuntimeError(f"无法读取模板图片：{path}")
+            raise RuntimeError(S("tpl_read_failed").format(path))
         if float(tpl_img.std()) < 3.0:
-            raise RuntimeError("模板近乎纯色、无可辨特征，无法可靠定位，请重新截屏取图")
+            raise RuntimeError(S("tpl_solid"))
         best = (-1.0, (0, 0), tpl_img.shape, 1.0)
 
         def try_scale(scale):
@@ -1145,7 +1472,7 @@ class App(tk.Tk):
     def _exec_image_step(self, s):
         path = s.get("path", "")
         if not path or not os.path.isfile(path):
-            raise RuntimeError(f"模板图片不存在：{path}")
+            raise RuntimeError(S("tpl_missing").format(path))
         thresh = float(s.get("threshold", 0.9))
         retries = int(s.get("retries", 3))
         b = s.get("button", "left")
@@ -1173,7 +1500,7 @@ class App(tk.Tk):
                 self._log(f"图像点击 → 计算({cx_cur},{cy_cur}) 实际光标{tuple(real)} 方式={b}")
                 if abs(real[0] - cx_cur) > 2 or abs(real[1] - cy_cur) > 2:
                     self._log("警告：实际光标与目标不一致，存在坐标空间偏移！")
-                self.status_q.put(f"图像匹配成功：相似度 {score:.0%}，已点击 ({cx_cur}, {cy_cur})。")
+                self.status_q.put(S("img_match_ok").format(f"{score:.0%}", cx_cur, cy_cur))
                 return
             best_score = max(best_score, score)
             if attempt < retries:
@@ -1181,8 +1508,8 @@ class App(tk.Tk):
                 if not self.running:
                     return
         if best_score <= 0:
-            raise RuntimeError("模板无法匹配（图片异常或纯色无特征），请重新截屏取图")
-        raise RuntimeError(f"未找到相似度≥{thresh:.0%}的目标（最高 {best_score:.0%}，可查看 debug_last_match.png）")
+            raise RuntimeError(S("img_nomatch_hard"))
+        raise RuntimeError(S("img_nomatch").format(f"{thresh:.0%}", f"{best_score:.0%}"))
 
     def _run_worker(self, steps, loops, skip_on_fail):
         try:
@@ -1192,7 +1519,7 @@ class App(tk.Tk):
             except Exception:
                 pass
             for i in range(3, 0, -1):
-                self.status_q.put(f"{i} 秒后开始执行（鼠标移到屏幕左上角可紧急中止）…")
+                self.status_q.put(S("countdown").format(i))
                 self._sleep_stoppable(1.0)
                 if not self.running:
                     return
@@ -1200,29 +1527,29 @@ class App(tk.Tk):
                 for i, s in enumerate(steps, 1):
                     if not self.running:
                         return
-                    label = f"步骤{i}({s.get('name') or TYPE_LABELS[s['type']]})"
-                    self.status_q.put(f"第 {lp + 1}/{loops} 轮 · {label}：{self._summarize(s)}")
+                    label = S("step_label").format(i, s.get('name') or TYPE_LABELS[s['type']])
+                    self.status_q.put(S("round_msg").format(lp + 1, loops, label, self._summarize(s)))
                     try:
                         self._exec_step(s)
                     except pyautogui.FailSafeException:
-                        self.status_q.put("触发紧急中止（鼠标移到屏幕左上角）。")
+                        self.status_q.put(S("failsafe"))
                         self._log("紧急中止（鼠标移到屏幕左上角）")
                         self.running = False
                         return
                     except Exception as e:
-                        msg = f"{label} 出错：{e}"
+                        msg = S("step_error").format(label, e)
                         self._log(msg)
                         if skip_on_fail:
-                            self.status_q.put(msg + " —— 已跳过，继续执行后面步骤。")
+                            self.status_q.put(msg + S("skipped_cont"))
                             self._sleep_stoppable(float(s.get("delay", 0.0)))
                             continue
-                        self.status_q.put(msg + "（未勾选「出错跳过继续」，流程停止）")
+                        self.status_q.put(msg + S("not_skipped"))
                         return
                     self._sleep_stoppable(float(s.get("delay", 0.0)))
-            self.status_q.put(f"播放完成（共 {loops} 轮）。")
+            self.status_q.put(S("play_done").format(loops))
             self._log("=== 播放完成 ===")
         except Exception as e:
-            self.status_q.put(f"执行出错：{e}")
+            self.status_q.put(S("exec_error").format(e))
             self._log(f"执行出错: {e}")
         finally:
             self.running = False
@@ -1265,7 +1592,7 @@ class App(tk.Tk):
                 self._migrate_json_flows()
             self._refresh_flow_list()
         except Exception as e:
-            messagebox.showerror(APP_TITLE, f"流程数据库初始化失败：{e}\n路径：{DB_PATH}")
+            messagebox.showerror(APP_TITLE, S("db_init_failed").format(e, DB_PATH))
 
     def _migrate_json_flows(self):
         """首次启动时把旧 JSON 流程自动导入数据库。"""
@@ -1306,13 +1633,13 @@ class App(tk.Tk):
     def _save_workflow(self):
         name = self.var_flowname.get().strip() or self.cbb_flows.get().strip()
         if not name:
-            messagebox.showinfo(APP_TITLE, "请先填写流程名称。")
+            messagebox.showinfo(APP_TITLE, S("need_name"))
             return
         if not self.steps:
-            messagebox.showinfo(APP_TITLE, "流程为空，请先添加步骤。")
+            messagebox.showinfo(APP_TITLE, S("empty_flow"))
             return
         if self.db.execute("SELECT 1 FROM workflows WHERE name=?", (name,)).fetchone():
-            if not messagebox.askyesno(APP_TITLE, f"流程「{name}」已存在，覆盖？"):
+            if not messagebox.askyesno(APP_TITLE, S("overwrite").format(name)):
                 return
         self.db.execute(
             "INSERT INTO workflows(name, steps, updated_at) VALUES(?,?,?) "
@@ -1322,17 +1649,17 @@ class App(tk.Tk):
         self.var_flowname.set(name)
         self.cbb_flows.set(name)
         self._refresh_flow_list()
-        self.status_var.set(f"流程「{name}」已保存（{len(self.steps)} 个步骤）。")
+        self.status_var.set(S("flow_saved").format(name, len(self.steps)))
         self._log(f"流程保存: {name} ({len(self.steps)} 步)")
 
     def _load_workflow(self):
         name = self.cbb_flows.get().strip() or self.var_flowname.get().strip()
         if not name:
-            messagebox.showinfo(APP_TITLE, "请先在「已有流程」下拉框选择要加载的流程。")
+            messagebox.showinfo(APP_TITLE, S("choose_load"))
             return
         row = self.db.execute("SELECT steps FROM workflows WHERE name=?", (name,)).fetchone()
         if not row:
-            messagebox.showinfo(APP_TITLE, f"数据库中没有名为「{name}」的流程。")
+            messagebox.showinfo(APP_TITLE, S("not_found").format(name))
             return
         steps = json.loads(row[0])
         self.steps = [s for s in steps if isinstance(s, dict) and s.get("type") in TYPE_LABELS]
@@ -1340,19 +1667,19 @@ class App(tk.Tk):
         if self.steps:
             self._fill_form(self.steps[0])
         self._refresh_tree()
-        self.status_var.set(f"已加载流程「{name}」：{len(self.steps)} 个步骤。")
+        self.status_var.set(S("flow_loaded").format(name, len(self.steps)))
 
     def _delete_workflow(self):
         name = self.cbb_flows.get().strip()
         if not name:
-            messagebox.showinfo(APP_TITLE, "请先在「已有流程」下拉框选择要删除的流程。")
+            messagebox.showinfo(APP_TITLE, S("choose_delete"))
             return
-        if not messagebox.askyesno(APP_TITLE, f"确定删除流程「{name}」？此操作不可恢复。"):
+        if not messagebox.askyesno(APP_TITLE, S("confirm_delete").format(name)):
             return
         self.db.execute("DELETE FROM workflows WHERE name=?", (name,))
         self.db.commit()
         self._refresh_flow_list()
-        self.status_var.set(f"流程「{name}」已删除。")
+        self.status_var.set(S("flow_deleted").format(name))
 
     def _on_close(self):
         self._closing = True

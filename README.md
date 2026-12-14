@@ -68,7 +68,7 @@ moveYourMouse/
 └── flows.db            # workflow database — stored in %APPDATA%\moveYourMouse at runtime
 ```
 
-Generated at runtime: `run.log` (execution log), `debug_last_match.png` (annotated match), `flows.db` (workflow database, kept in `%APPDATA%\moveYourMouse` so app updates never reset it).
+Generated at runtime: `run.log` (execution log), `debug_last_match.png` (annotated match), `flows.db` (workflow database) and `settings.json` (UI language) — all kept in `%APPDATA%\moveYourMouse`, so app updates never reset them.
 
 ## License
 

@@ -68,7 +68,7 @@ moveYourMouse/
 └── flows.db            # base de données de flux — stockée dans %APPDATA%\moveYourMouse
 ```
 
-Générés à l'exécution : `run.log` (journal), `debug_last_match.png` (capture annotée), `flows.db` (base de flux, conservée dans `%APPDATA%\moveYourMouse` pour survivre aux mises à jour).
+Générés à l'exécution : `run.log` (journal), `debug_last_match.png` (capture annotée), `flows.db` (base de flux) et `settings.json` (langue de l'interface) — tous conservés dans `%APPDATA%\moveYourMouse` pour survivre aux mises à jour.
 
 ## Licence
 
