@@ -10,6 +10,7 @@ A lightweight, single-file Windows automation tool that turns your repetitive mo
 - **Step types** — mouse click (left / double / right), mouse move, image click, text input (Unicode-safe via clipboard), key presses (single / combos), wait
 - **Image-recognition clicks** — capture any button/icon on screen as a template, pick **exactly where on the template to click** (defaults to center), and the tool matches it on screen with ≥ threshold confidence (default 90 %), multi-scale matching, retries, and automatic DPI coordinate conversion
 - **Trajectory recording** — hit **Record**, operate your mouse normally, press `Esc`. Your moves and clicks are **split into segments at every click**; name each segment and they become independent editable cards. Playback replays your exact movement rhythm
+- **Track editing (timeline)** — every track step gets a video-editor-style timeline: click/drag to place the cursor, **cut before/after the cursor**, **split one take into two steps**, and **restore the full take** at any time (the original recording is kept safe). Playback speed per step: 0.5× – 2×
 - **SQLite workflow library** — name, save, load and delete whole flows (`flows.db`); legacy JSON flows are migrated automatically
 - **Per-step delay** — pause after each action to match page-load rhythm
 - **Global hotkeys** — `F9` start, `F10` stop; slam the mouse into the top-left corner for an emergency abort

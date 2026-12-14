@@ -183,6 +183,14 @@ STRINGS = {
         "center": "center", "secs_sum": "{} s",
         "track_summary": "Track {} pts / {} clicks / {} s",
         "lang_restart": "Language changed. The application will restart to apply it.",
+        "track_editor": "Track Editor — click / drag on the timeline to place the cursor",
+        "tl_cut_before": "Cut before cursor", "tl_cut_after": "Cut after cursor",
+        "tl_split": "Split at cursor", "tl_restore": "Restore full take",
+        "tl_speed": "Playback speed:",
+        "tl_info": "Cursor {}s / total {}s · {} pts · {} clicks",
+        "tl_too_short": "Resulting track would be too short — cancelled.",
+        "tl_no_orig": "No original take kept yet — nothing to restore.",
+        "rec_playing_conflict": "Recording in progress — stop it first (Esc) before playback.",
     },
     "zh": {
         "app_title": "moveYourMouse 鼠标流程助手",
@@ -268,6 +276,14 @@ STRINGS = {
         "center": "中心", "secs_sum": "{} 秒",
         "track_summary": "轨迹 {} 点 / {} 击 / {} 秒",
         "lang_restart": "语言已切换，程序将重启以生效。",
+        "track_editor": "轨迹剪辑 — 点击/拖动时间轴放置光标",
+        "tl_cut_before": "删除光标之前", "tl_cut_after": "删除光标之后",
+        "tl_split": "在光标处分割", "tl_restore": "还原全程",
+        "tl_speed": "回放速度:",
+        "tl_info": "光标 {}s / 总长 {}s · {} 点 · {} 击",
+        "tl_too_short": "裁剪后轨迹太短，已取消。",
+        "tl_no_orig": "没有可还原的原始轨迹（尚未剪辑过）。",
+        "rec_playing_conflict": "正在录制中，请先停止录制（Esc）再播放。",
     },
     "fr": {
         "app_title": "moveYourMouse Assistant de flux souris",
@@ -353,6 +369,14 @@ STRINGS = {
         "center": "centre", "secs_sum": "{} s",
         "track_summary": "Trajectoire {} pts / {} clics / {} s",
         "lang_restart": "Langue modifiée. L'application va redémarrer pour l'appliquer.",
+        "track_editor": "Montage de trajectoire — cliquez / glissez sur la chronologie pour placer le curseur",
+        "tl_cut_before": "Couper avant le curseur", "tl_cut_after": "Couper après le curseur",
+        "tl_split": "Scinder au curseur", "tl_restore": "Restaurer la prise entière",
+        "tl_speed": "Vitesse de lecture :",
+        "tl_info": "Curseur {}s / durée {}s · {} pts · {} clics",
+        "tl_too_short": "La trajectoire résultante serait trop courte — annulé.",
+        "tl_no_orig": "Aucune prise d'origine conservée — rien à restaurer.",
+        "rec_playing_conflict": "Enregistrement en cours — arrêtez-le d'abord (Échap) avant la lecture.",
     },
 }
 
@@ -364,8 +388,9 @@ def S(key):
 APP_TITLE = S("app_title")
 TYPE_LABELS = {"click": S("type_click"), "move": S("type_move"), "image": S("type_image"),
                "text": S("type_text"), "key": S("type_key"), "wait": S("type_wait"), "track": S("type_track")}
-# 表单里可选的类型（track 只能通过录制生成）；var_type/var_btn 直接存 key，跨语言稳定
+# 表单里可选的类型（track 只能通过录制生成）；var_type 存显示名、经 LABEL2TYPE 还原为 key，跨语言稳定
 FORM_TYPES = ("click", "move", "image", "text", "key", "wait")
+LABEL2TYPE = {v: k for k, v in TYPE_LABELS.items()}
 BUTTON_LABELS = {"left": S("btn_left"), "double": S("btn_double"), "right": S("btn_right")}
 
 # 卡片外观（浅色主题）
@@ -471,7 +496,7 @@ class App(tk.Tk):
         form.pack(side="right", fill="y", padx=(8, 0))
 
         ttk.Label(form, text=S("step_type")).grid(row=0, column=0, sticky="e", pady=3)
-        self.var_type = tk.StringVar(value="click")
+        self.var_type = tk.StringVar(value=TYPE_LABELS["click"])
         cb = ttk.Combobox(form, textvariable=self.var_type, state="readonly",
                           values=[TYPE_LABELS[k] for k in FORM_TYPES], width=16)
         cb.grid(row=0, column=1, sticky="w", pady=3)
@@ -551,18 +576,43 @@ class App(tk.Tk):
         ttk.Button(btns, text=S("add_step"), command=self._add_step).grid(row=0, column=0, sticky="we", pady=2)
         ttk.Button(btns, text=S("update_step"), command=self._update_step).grid(row=1, column=0, sticky="we", pady=2)
         ttk.Button(btns, text=S("delete_step"), command=self._delete_step).grid(row=2, column=0, sticky="we", pady=2)
-        ttk.Button(btns, text=S("move_up"), width=9, command=lambda: self._move_step(-1)).grid(row=3, column=0, sticky="w", pady=2)
-        ttk.Button(btns, text=S("move_down"), width=9, command=lambda: self._move_step(1)).grid(row=3, column=0, sticky="e", pady=2)
+        ttk.Button(btns, text=S("move_up"), width=9, command=lambda: self._move_step(-1)).grid(row=3, column=0, sticky="we", pady=2)
+        ttk.Button(btns, text=S("move_down"), width=9, command=lambda: self._move_step(1)).grid(row=3, column=1, sticky="we", pady=2, padx=(4, 0))
         ttk.Button(btns, text=S("try_run"), command=self._try_run_selected).grid(row=4, column=0, sticky="we", pady=2)
 
-        ttk.Label(form, text=S("tip_text"), foreground="#666").grid(row=12, column=0, columnspan=2, sticky="sw", pady=(14, 0))
+        self.lbl_tip = ttk.Label(form, text=S("tip_text"), foreground="#666")
+        self.lbl_tip.grid(row=12, column=0, columnspan=2, sticky="sw", pady=(14, 0))
+
+        # —— 轨迹剪辑器（仅轨迹步骤显示）——
+        self.track_canvas = tk.Canvas(form, width=300, height=86, bg="#ffffff",
+                                      highlightthickness=1, highlightbackground="#bbbbbb")
+        self.track_canvas.grid(row=13, column=0, columnspan=2, sticky="we", pady=(8, 0))
+        self.track_canvas.bind("<Button-1>", self._tl_seek)
+        self.track_canvas.bind("<B1-Motion>", self._tl_seek)
+        self.track_info_var = tk.StringVar(value="")
+        self.lbl_tinfo = ttk.Label(form, textvariable=self.track_info_var, foreground="#666")
+        self.lbl_tinfo.grid(row=14, column=0, columnspan=2, sticky="w")
+        self.tbf = ttk.Frame(form)
+        self.tbf.grid(row=15, column=0, columnspan=2, pady=(4, 0))
+        ttk.Button(self.tbf, text=S("tl_cut_before"), width=14, command=self._tl_cut_before).grid(row=0, column=0, pady=2)
+        ttk.Button(self.tbf, text=S("tl_cut_after"), width=14, command=self._tl_cut_after).grid(row=0, column=1, padx=4, pady=2)
+        ttk.Button(self.tbf, text=S("tl_split"), width=14, command=self._tl_split).grid(row=1, column=0, pady=2)
+        ttk.Button(self.tbf, text=S("tl_restore"), width=14, command=self._tl_restore).grid(row=1, column=1, padx=4, pady=2)
+        self.lbl_tspeed = ttk.Label(form, text=S("tl_speed"))
+        self.lbl_tspeed.grid(row=16, column=0, sticky="e", pady=3)
+        self.var_tspeed = tk.StringVar(value="1x")
+        self.cbb_tspeed = ttk.Combobox(form, textvariable=self.var_tspeed, state="readonly",
+                                       values=("0.5x", "1x", "1.5x", "2x"), width=6)
+        self.cbb_tspeed.grid(row=16, column=1, sticky="w", pady=3)
+        self._tl_cursor_ms = None  # 光标在时间轴上的位置（毫秒）
 
         self.status_var = tk.StringVar(value=S("status_ready"))
         ttk.Label(self, textvariable=self.status_var, relief="sunken", anchor="w", padding=(6, 2)).pack(fill="x", side="bottom")
         self._refresh_form_fields()
 
     def _refresh_form_fields(self):
-        t = self.var_type.get()
+        t = LABEL2TYPE.get(self.var_type.get(), self.var_type.get())
+        is_track = (t == "track")
         show = {"xy": t in ("click", "move"), "btn": t in ("click", "image"),
                 "text": t in ("text", "key"), "secs": t in ("wait", "image"),
                 "img": t == "image", "thresh": t == "image", "retry": t == "image"}
@@ -577,6 +627,15 @@ class App(tk.Tk):
                 w.grid()
             else:
                 w.grid_remove()
+        for w in (self.track_canvas, self.lbl_tinfo, self.tbf, self.lbl_tspeed, self.cbb_tspeed):
+            if is_track:
+                w.grid()
+            else:
+                w.grid_remove()
+        if is_track:
+            self.lbl_tip.grid_remove()
+        else:
+            self.lbl_tip.grid()
         self.lbl_text.config(text=S("text_content") if t == "text" else S("key_hint"))
         self.lbl_secs.config(text=S("wait_secs") if t == "wait" else S("retry_wait_lbl"))
         if show["img"]:
@@ -586,6 +645,10 @@ class App(tk.Tk):
         else:
             self.lbl_preview.pack_forget()
             self.lbl_preview_2.pack_forget()
+        if is_track:
+            self._tl_redraw()
+        else:
+            self._tl_cursor_ms = None
 
     # ---------------- 卡片列表 ----------------
     @staticmethod
@@ -794,7 +857,7 @@ class App(tk.Tk):
             return d
 
     def _collect_form(self):
-        t = self.var_type.get()
+        t = LABEL2TYPE.get(self.var_type.get(), self.var_type.get())
         s = {"type": t,
              "name": self.var_stepname.get().strip(),
              "delay": max(0.0, self._to_float(self.var_delay.get(), 0.0))}
@@ -824,7 +887,7 @@ class App(tk.Tk):
         return s
 
     def _fill_form(self, s):
-        self.var_type.set(s["type"] if s["type"] in TYPE_LABELS else "click")
+        self.var_type.set(TYPE_LABELS.get(s["type"], TYPE_LABELS["click"]))
         self._refresh_form_fields()
         self.var_stepname.set(s.get("name", ""))
         self.var_x.set(str(s.get("x", 0)))
@@ -838,6 +901,10 @@ class App(tk.Tk):
         self.var_thresh.set(str(s.get("threshold", 0.9)))
         self.var_retry.set(str(s.get("retries", 3)))
         self.var_delay.set(str(s.get("delay", 0.0)))
+        try:
+            self.var_tspeed.set(f"{float(s.get('speed', 1.0)):g}x")
+        except Exception:
+            self.var_tspeed.set("1x")
 
     @staticmethod
     def _summarize(s):
@@ -864,7 +931,9 @@ class App(tk.Tk):
         if t == "track":
             pts = s.get("points", [])
             dur = (pts[-1][0] / 1000.0) if pts else 0
-            return S("track_summary").format(len(pts), len(s.get('clicks', [])), f"{dur:.1f}")
+            base = S("track_summary").format(len(pts), len(s.get('clicks', [])), f"{dur:.1f}")
+            spd = s.get("speed", 1.0)
+            return base + (f" @{spd:g}x" if spd != 1.0 else "")
         return ""
 
     # ---------------- 步骤操作 ----------------
@@ -899,9 +968,13 @@ class App(tk.Tk):
             messagebox.showinfo(APP_TITLE, S("select_card"))
             return
         if self.steps[idx]["type"] == "track":
-            # 轨迹步骤只允许改名称与"完成后延迟"，轨迹本身需重新录制
+            # 轨迹步骤可改名称、延迟与回放速度，轨迹本身通过时间轴剪辑
             self.steps[idx]["name"] = self.var_stepname.get().strip()
             self.steps[idx]["delay"] = max(0.0, self._to_float(self.var_delay.get(), 0.0))
+            try:
+                self.steps[idx]["speed"] = float(self.var_tspeed.get().rstrip("x"))
+            except Exception:
+                self.steps[idx]["speed"] = 1.0
             self._refresh_tree()
             self.status_var.set(S("track_updated"))
             return
@@ -1137,6 +1210,9 @@ class App(tk.Tk):
             pass
 
     def _start_run(self):
+        if self._recording:
+            self.status_var.set(S("rec_playing_conflict"))
+            return
         if self.running or not self.steps:
             if not self.steps:
                 self.status_var.set(S("empty_flow"))
@@ -1156,6 +1232,9 @@ class App(tk.Tk):
         self.running = False
 
     def _try_run_selected(self):
+        if self._recording:
+            self.status_var.set(S("rec_playing_conflict"))
+            return
         idx = self._selected_index()
         if idx is None:
             messagebox.showinfo(APP_TITLE, S("select_step"))
@@ -1216,12 +1295,16 @@ class App(tk.Tk):
         clicks = s.get("clicks", [])
         if len(pts) < 2:
             raise RuntimeError(S("track_empty"))
+        try:
+            speed = max(0.1, float(s.get("speed", 1.0) or 1.0))
+        except Exception:
+            speed = 1.0
         events = [(t, "m", (x, y)) for t, x, y in pts[1:]]
         events += [(t, "c", (x, y, b)) for t, x, y, b in clicks]
         events.sort(key=lambda ev: ev[0])
         prev_t = pts[0][0]
         for t, kind, payload in events:
-            dt = (t - prev_t) / 1000.0
+            dt = (t - prev_t) / 1000.0 / speed
             prev_t = t
             if dt > 0:
                 self._sleep_stoppable(dt)
@@ -1420,6 +1503,156 @@ class App(tk.Tk):
         top.geometry(f"+{self.winfo_rootx() + 140}+{self.winfo_rooty() + 90}")
         self.wait_window(top)
         return result if done["v"] else None
+
+    # ---------------- 轨迹剪辑（时间轴） ----------------
+    def _cur_track(self):
+        idx = self._selected_index()
+        if idx is not None and 0 <= idx < len(self.steps) and self.steps[idx]["type"] == "track":
+            return idx, self.steps[idx]
+        return None, None
+
+    @staticmethod
+    def _track_duration(s):
+        pts = s.get("points", [])
+        t_end = pts[-1][0] if pts else 0
+        for c in s.get("clicks", []):
+            t_end = max(t_end, c[0])
+        return max(t_end, 1)
+
+    def _tl_seek(self, e):
+        _idx, s = self._cur_track()
+        if s is None:
+            return
+        W = max(self.track_canvas.winfo_width(), 1)
+        frac = min(max(e.x / W, 0.0), 1.0)
+        self._tl_cursor_ms = int(frac * self._track_duration(s))
+        self._tl_redraw()
+
+    def _tl_redraw(self):
+        _idx, s = self._cur_track()
+        c = self.track_canvas
+        c.delete("all")
+        if s is None:
+            return
+        W = max(c.winfo_width(), 300)
+        H = max(c.winfo_height(), 86)
+        D = self._track_duration(s)
+        y1, y0 = 26, H - 22  # 时间轴条底部区域
+        c.create_text(8, 4, anchor="nw", text="0s", fill="#888888", font=("Microsoft YaHei UI", 8))
+        c.create_text(W - 8, 4, anchor="ne", text=f"{D / 1000.0:.1f}s", fill="#888888", font=("Microsoft YaHei UI", 8))
+        c.create_text(W // 2, 4, anchor="n", text=S("track_editor"), fill="#666666", font=("Microsoft YaHei UI", 8))
+        # 时间轴底条
+        c.create_rectangle(6, y0, W - 6, y0 + 8, fill="#dfe7f2", outline="#9fb7d4")
+        # 移动点：灰点纵坐标按屏幕 X 位置展开，能看出轨迹的空间形态
+        pts = s.get("points", [])
+        if len(pts) >= 2:
+            xs = [p[1] for p in pts]
+            lo, hi = min(xs), max(xs)
+            span = max(1, hi - lo)
+            step = max(1, len(pts) // 400)
+            for t, x, _y in pts[::step]:
+                px = 6 + int((t / D) * (W - 12))
+                py = y0 - 6 - int((x - lo) / span * (y0 - y1 - 10))
+                c.create_oval(px - 1, py - 1, px + 1, py + 1, fill="#8aa2bd", outline="")
+        # 点击：红竖线
+        for t, _x, _y, _b in s.get("clicks", []):
+            px = 6 + int((t / D) * (W - 12))
+            c.create_line(px, y1, px, y0 + 8, fill="#d43a3a", width=2)
+        # 光标
+        if self._tl_cursor_ms is None:
+            self._tl_cursor_ms = D // 2
+        cx_ = 6 + int((min(self._tl_cursor_ms, D) / D) * (W - 12))
+        c.create_line(cx_, y1 - 4, cx_, y0 + 10, fill="#2266cc", width=2)
+        c.create_oval(cx_ - 4, y1 - 8, cx_ + 4, y1, fill="#2266cc", outline="")
+        self.lbl_tinfo.config(text=S("tl_info").format(
+            f"{self._tl_cursor_ms / 1000.0:.1f}", f"{D / 1000.0:.1f}",
+            len(pts), len(s.get("clicks", []))))
+
+    @staticmethod
+    def _tl_slice(points, clicks, t0, t1):
+        """截取 [t0, t1] 毫秒区间并重定时刻（首点归零）；保留 t0 前最近一个点作锚点，保证位置连续。"""
+        pts = []
+        pre = [p for p in points if p[0] < t0]
+        if pre:
+            a = pre[-1]
+            pts.append([0, a[1], a[2]])
+        pts += [[p[0] - t0, p[1], p[2]] for p in points if t0 <= p[0] <= t1]
+        cls = [[c[0] - t0, c[1], c[2], c[3]] for c in clicks if t0 <= c[0] <= t1]
+        return pts, cls
+
+    def _tl_edit(self, t0, t1):
+        idx, s = self._cur_track()
+        if s is None:
+            return
+        D = self._track_duration(s)
+        t0 = max(0, min(int(t0), D))
+        t1 = max(t0, min(int(t1) if t1 is not None else D, D))
+        if t1 - t0 < 120:  # 至少保留 0.12 秒内容
+            self.status_var.set(S("tl_too_short"))
+            return
+        pts, cls = self._tl_slice(s["points"], s["clicks"], t0, t1)
+        if len(pts) < 2 and not cls:
+            self.status_var.set(S("tl_too_short"))
+            return
+        if "orig_points" not in s:
+            s["orig_points"] = s["points"]
+            s["orig_clicks"] = s["clicks"]
+        s["points"], s["clicks"] = pts, cls
+        self._tl_cursor_ms = None
+        self._tl_redraw()
+        self._refresh_tree()
+        self._log(f"轨迹剪辑 步骤{idx + 1} 保留[{t0},{t1}]ms → {len(pts)}点 {len(cls)}击")
+
+    def _tl_cut_before(self):
+        if self._tl_cursor_ms is None:
+            return
+        self._tl_edit(self._tl_cursor_ms, None)
+
+    def _tl_cut_after(self):
+        if self._tl_cursor_ms is None:
+            return
+        self._tl_edit(0, self._tl_cursor_ms)
+
+    def _tl_split(self):
+        idx, s = self._cur_track()
+        if s is None or self._tl_cursor_ms is None:
+            return
+        D = self._track_duration(s)
+        cut = min(max(self._tl_cursor_ms, 1), D - 1)
+        # 恰好落在分割点上的点击只归后一段，避免两段重复点击
+        left_pts, left_cls = self._tl_slice(s["points"], [c for c in s["clicks"] if c[0] < cut], 0, cut)
+        right_pts, right_cls = self._tl_slice(s["points"], s["clicks"], cut, D)
+        if (len(left_pts) < 2 and not left_cls) or (len(right_pts) < 2 and not right_cls):
+            self.status_var.set(S("tl_too_short"))
+            return
+        if "orig_points" not in s:
+            s["orig_points"] = s["points"]
+            s["orig_clicks"] = s["clicks"]
+        name = s.get("name") or S("track_default").format(idx + 1)
+        s["points"], s["clicks"] = left_pts, left_cls
+        new_step = {"type": "track", "name": name + " ②",
+                    "points": right_pts, "clicks": right_cls,
+                    "delay": s.get("delay", 0.5), "speed": s.get("speed", 1.0)}
+        self.steps.insert(idx + 1, new_step)
+        self._tl_cursor_ms = None
+        self._tl_redraw()
+        self._refresh_tree()
+        self._log(f"轨迹分割 步骤{idx + 1}@{cut}ms → 两段")
+
+    def _tl_restore(self):
+        _idx, s = self._cur_track()
+        if s is None:
+            return
+        if "orig_points" not in s:
+            self.status_var.set(S("tl_no_orig"))
+            return
+        s["points"] = s["orig_points"]
+        s["clicks"] = s["orig_clicks"]
+        s.pop("orig_points", None)
+        s.pop("orig_clicks", None)
+        self._tl_cursor_ms = None
+        self._tl_redraw()
+        self._refresh_tree()
 
     # ---------------- 图像识别点击 ----------------
     def _find_on_screen(self, path, thresh=None):
