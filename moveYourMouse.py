@@ -1191,7 +1191,14 @@ class App(tk.Tk):
         else:
             args = [exe, os.path.abspath(sys.argv[0])]
         try:
-            subprocess.Popen(args, close_fds=True)
+            # 关键：剥掉 PyInstaller 引导进程传下来的环境变量（_MEIPASS2 / _PYI_*）。
+            # 否则 onefile 子进程会误继承父进程的临时解压目录，父进程退出时删除该目录，
+            # 子进程模块加载到一半即报 ImportError（pynput 等动态导入的库必现）。
+            env = dict(os.environ)
+            env.pop("_MEIPASS2", None)
+            for k in [k for k in env if k.startswith("_PYI_")]:
+                env.pop(k, None)
+            subprocess.Popen(args, close_fds=True, env=env)
         except Exception:
             self.var_lang.set(LANG_DISPLAY[LANG])
             return
