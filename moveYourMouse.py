@@ -16,6 +16,7 @@ import ctypes
 import json
 import os
 import queue
+import shutil
 import sqlite3
 import sys
 import threading
@@ -42,7 +43,7 @@ import pyautogui
 import cv2
 import numpy as np
 import pyperclip
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 from pynput import keyboard as pkbd
 from pynput import mouse as pmouse
 
@@ -58,7 +59,10 @@ else:
 TEMPLATE_DIR = os.path.join(APP_DIR, "templates")
 LOG_PATH = os.path.join(APP_DIR, "run.log")
 DEBUG_IMG = os.path.join(APP_DIR, "debug_last_match.png")
-DB_PATH = os.path.join(APP_DIR, "flows.db")
+# 数据库放在固定的用户数据目录，与 exe 位置解耦——更新/移动 exe 不会重置流程库
+_data_root = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+DATA_DIR = os.path.join(_data_root, "moveYourMouse")
+DB_PATH = os.path.join(DATA_DIR, "flows.db")
 
 APP_TITLE = "moveYourMouse 鼠标流程助手"
 TYPE_LABELS = {"click": "鼠标点击", "move": "鼠标移动", "image": "图像点击",
@@ -213,8 +217,11 @@ class App(tk.Tk):
         self.imgbox = ttk.Frame(form)
         self.imgbox.grid(row=7, column=1, sticky="w", pady=3)
         self.var_img = tk.StringVar()
+        self.var_cx = tk.StringVar(value="")
+        self.var_cy = tk.StringVar(value="")
         ttk.Entry(self.imgbox, textvariable=self.var_img, width=14, state="readonly").pack(side="left")
-        ttk.Button(self.imgbox, text="截屏取图", command=self._grab_region).pack(side="left", padx=4)
+        ttk.Button(self.imgbox, text="截屏取图", command=self._grab_region).pack(side="left", padx=2)
+        ttk.Button(self.imgbox, text="选点击位置", command=self._choose_click_point).pack(side="left", padx=2)
 
         self.lbl_thresh = ttk.Label(form, text="匹配阈值:")
         self.lbl_thresh.grid(row=8, column=0, sticky="e", pady=3)
@@ -232,8 +239,12 @@ class App(tk.Tk):
         ttk.Label(form, text="完成后延迟(秒):").grid(row=6, column=0, sticky="e", pady=3)
         ttk.Entry(form, textvariable=self.var_delay, width=10).grid(row=6, column=1, sticky="w", pady=3)
 
-        self.lbl_preview = tk.Label(form, text="（尚无模板）", fg="#999999", bg="#ffffff")
-        self.lbl_preview.grid(row=10, column=0, columnspan=2, pady=(6, 0))
+        pf = ttk.Frame(form)
+        pf.grid(row=10, column=0, columnspan=2, pady=(6, 0))
+        self.lbl_preview = tk.Label(pf, text="（尚无模板）", fg="#999999", bg="#ffffff")
+        self.lbl_preview.pack()
+        self.lbl_preview_2 = tk.Label(pf, text="", fg="#666666")
+        self.lbl_preview_2.pack()
 
         btns = ttk.Frame(form)
         btns.grid(row=11, column=0, columnspan=2, pady=(10, 2))
@@ -269,10 +280,12 @@ class App(tk.Tk):
         self.lbl_text.config(text="文本内容:" if t == "text" else "按键(如 enter / ctrl+s):")
         self.lbl_secs.config(text="等待秒数:" if t == "wait" else "重试间隔(秒):")
         if show["img"]:
-            self.lbl_preview.grid()
+            self.lbl_preview.pack()
+            self.lbl_preview_2.pack()
             self._update_preview()
         else:
-            self.lbl_preview.grid_remove()
+            self.lbl_preview.pack_forget()
+            self.lbl_preview_2.pack_forget()
 
     # ---------------- 卡片列表 ----------------
     @staticmethod
@@ -296,12 +309,80 @@ class App(tk.Tk):
             return None
 
     def _update_preview(self):
-        ph = self._get_thumb(self.var_img.get().strip())
-        if ph:
-            self._preview_ref = ph
-            self.lbl_preview.config(image=ph, text="", fg="#999999", bg="#ffffff")
-        else:
+        path = self.var_img.get().strip()
+        try:
+            img = Image.open(path).convert("RGB")
+        except Exception:
             self.lbl_preview.config(image="", text="（尚无模板，点「截屏取图」）", fg="#999999", bg="#ffffff")
+            return
+        w, h = img.size
+        pt = self._get_click_point(img.size)
+        draw = ImageDraw.Draw(img)
+        r = max(2, min(w, h) // 10)
+        draw.ellipse([pt[0] - r, pt[1] - r, pt[0] + r, pt[1] + r], outline=(230, 40, 40), width=2)
+        draw.line([pt[0] - r - 3, pt[1], pt[0] + r + 3, pt[1]], fill=(230, 40, 40), width=1)
+        draw.line([pt[0], pt[1] - r - 3, pt[0], pt[1] + r + 3], fill=(230, 40, 40), width=1)
+        img.thumbnail((72, 46))
+        ph = ImageTk.PhotoImage(img)
+        self._preview_ref = ph
+        where = f"点击点 ({pt[0]}, {pt[1]})" if (self.var_cx.get().strip() or self.var_cy.get().strip()) else "点击点: 模板中心"
+        self.lbl_preview.config(image=ph, text="", fg="#999999", bg="#ffffff")
+        self.lbl_preview_2.config(text=where, fg="#666666")
+
+    def _get_click_point(self, size):
+        """从表单取自定义点击点（模板内像素坐标）；未设置返回中心。"""
+        w, h = size
+        try:
+            cx = int(self.var_cx.get().strip())
+            cy = int(self.var_cy.get().strip())
+            return (min(max(cx, 0), w - 1), min(max(cy, 0), h - 1))
+        except Exception:
+            return (w // 2, h // 2)
+
+    def _choose_click_point(self):
+        path = self.var_img.get().strip()
+        try:
+            img = Image.open(path).convert("RGB")
+        except Exception:
+            messagebox.showinfo(APP_TITLE, "请先「截屏取图」截取模板。")
+            return
+        w, h = img.size
+        scale = max(2, min(6, 260 // max(1, max(w, h)) or 2))
+        disp = img.resize((w * scale, h * scale), Image.NEAREST)
+        pt = self._get_click_point(img.size)
+
+        top = tk.Toplevel(self)
+        top.title("选择点击位置")
+        top.transient(self)
+        top.grab_set()
+        top.attributes("-topmost", True)
+        ttk.Label(top, text="在放大图上单击要点击的位置：", padding=(8, 4)).pack(anchor="w")
+        cvar = tk.StringVar(value=f"当前点击点: ({pt[0]}, {pt[1]})")
+        ttk.Label(top, textvariable=cvar, padding=(8, 0)).pack(anchor="w")
+        c = tk.Canvas(top, width=disp.width, height=disp.height, highlightthickness=1,
+                      highlightbackground="#999999", cursor="crosshair")
+        ph = ImageTk.PhotoImage(disp)
+        c.create_image(0, 0, anchor="nw", image=ph)
+        c.create_oval(pt[0] * scale - 4, pt[1] * scale - 4, pt[0] * scale + 4, pt[1] * scale + 4,
+                      outline="#e62828", width=2)
+        c.pack(padx=8, pady=6)
+
+        def on_click(e):
+            cx = min(max(int(e.x / scale), 0), w - 1)
+            cy = min(max(int(e.y / scale), 0), h - 1)
+            self.var_cx.set(str(cx))
+            self.var_cy.set(str(cy))
+            cvar.set(f"已选点击点: ({cx}, {cy})")
+
+        c.bind("<Button-1>", on_click)
+
+        def apply():
+            self._update_preview()
+            top.destroy()
+
+        ttk.Button(top, text="确定", command=apply).pack(pady=(0, 8))
+        top.update_idletasks()
+        top.geometry(f"+{self.winfo_rootx() + 200}+{self.winfo_rooty() + 60}")
 
     def _refresh_tree(self):
         c = self.flow
@@ -425,6 +506,12 @@ class App(tk.Tk):
             s["button"] = LABEL2BUTTON.get(self.var_btn.get(), "left")
             s["retries"] = min(20, max(1, self._to_int(self.var_retry.get(), 3)))
             s["retry_wait"] = max(0.0, self._to_float(self.var_secs.get(), 1.0))
+            try:
+                s["cx"] = int(self.var_cx.get().strip())
+                s["cy"] = int(self.var_cy.get().strip())
+            except Exception:
+                s["cx"] = None
+                s["cy"] = None
         if t == "text":
             s["text"] = self.var_text.get()
         if t == "key":
@@ -443,6 +530,8 @@ class App(tk.Tk):
         self.var_text.set(s.get("text", s.get("key", "")))
         self.var_secs.set(str(s.get("seconds", s.get("retry_wait", 1.0))))
         self.var_img.set(s.get("path", ""))
+        self.var_cx.set("" if s.get("cx") is None else str(s.get("cx")))
+        self.var_cy.set("" if s.get("cy") is None else str(s.get("cy")))
         self.var_thresh.set(str(s.get("threshold", 0.9)))
         self.var_retry.set(str(s.get("retries", 3)))
         self.var_delay.set(str(s.get("delay", 0.0)))
@@ -455,7 +544,9 @@ class App(tk.Tk):
         if t == "move":
             return f"移动到 ({s.get('x', 0)}, {s.get('y', 0)})"
         if t == "image":
-            return (f"图像[{os.path.basename(s.get('path', ''))}] 相似度≥{s.get('threshold', 0.9):.0%} "
+            cx, cy = s.get("cx"), s.get("cy")
+            cpt = f" 点击点({cx},{cy})" if cx is not None else " 点击点:中心"
+            return (f"图像[{os.path.basename(s.get('path', ''))}] 相似度≥{s.get('threshold', 0.9):.0%}{cpt} "
                     f"{BUTTON_LABELS.get(s.get('button', 'left'))} 重试{s.get('retries', 3)}次")
         if t == "text":
             txt = s.get("text", "")
@@ -684,7 +775,9 @@ class App(tk.Tk):
             return
         self._restore_main()
         self.var_img.set(dst)
-        self.status_var.set(f"已截取模板：({x},{y}) {w}×{h} 像素")
+        self.var_cx.set("")
+        self.var_cy.set("")
+        self.status_var.set(f"已截取模板：({x},{y}) {w}×{h} 像素（点击点默认模板中心，可点「选点击位置」修改）")
 
     def _restore_main(self):
         try:
@@ -1047,7 +1140,7 @@ class App(tk.Tk):
         sy = scr.height / color.shape[0]
         self._log(f"图像匹配 {os.path.basename(path)} 相似度={score:.1%} 缩放={scale:.2f} "
                   f"位置({px},{py}) 尺寸{tw}x{th} 屏幕{scr.width}x{scr.height} 截图{color.shape[1]}x{color.shape[0]}")
-        return best + ((sx, sy),)
+        return best + ((sx, sy), (tpl_img.shape[1], tpl_img.shape[0]))
 
     def _exec_image_step(self, s):
         path = s.get("path", "")
@@ -1058,11 +1151,17 @@ class App(tk.Tk):
         b = s.get("button", "left")
         best_score = 0.0
         for attempt in range(1, retries + 1):
-            score, (px, py), (th, tw), scale, (sx, sy) = self._find_on_screen(path, thresh)
+            score, (px, py), (th, tw), scale, (sx, sy), (ow, oh) = self._find_on_screen(path, thresh)
             if score >= thresh:
-                cx = int((px + tw / 2) * sx)
-                cy = int((py + th / 2) * sy)
-                pyautogui.moveTo(cx, cy, duration=MOVE_DURATION)
+                # 点击点：模板内自定义偏移（未设置则中心），随匹配缩放换算
+                cx, cy = s.get("cx"), s.get("cy")
+                if cx is None or cy is None:
+                    ox, oy = tw / 2.0, th / 2.0
+                else:
+                    ox, oy = cx * (tw / float(ow)), cy * (th / float(oh))
+                cx_cur = int((px + ox) * sx)
+                cy_cur = int((py + oy) * sy)
+                pyautogui.moveTo(cx_cur, cy_cur, duration=MOVE_DURATION)
                 time.sleep(0.08)
                 real = pyautogui.position()
                 if b == "double":
@@ -1071,10 +1170,10 @@ class App(tk.Tk):
                     pyautogui.rightClick()
                 else:
                     pyautogui.click()
-                self._log(f"图像点击 → 计算({cx},{cy}) 实际光标{tuple(real)} 方式={b}")
-                if tuple(real) != (cx, cy):
+                self._log(f"图像点击 → 计算({cx_cur},{cy_cur}) 实际光标{tuple(real)} 方式={b}")
+                if abs(real[0] - cx_cur) > 2 or abs(real[1] - cy_cur) > 2:
                     self._log("警告：实际光标与目标不一致，存在坐标空间偏移！")
-                self.status_q.put(f"图像匹配成功：相似度 {score:.0%}，已点击 ({cx}, {cy})。")
+                self.status_q.put(f"图像匹配成功：相似度 {score:.0%}，已点击 ({cx_cur}, {cy_cur})。")
                 return
             best_score = max(best_score, score)
             if attempt < retries:
@@ -1148,6 +1247,13 @@ class App(tk.Tk):
     # ---------------- 流程数据库（SQLite） ----------------
     def _init_db(self):
         try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            if not os.path.isfile(DB_PATH):
+                legacy = os.path.join(APP_DIR, "flows.db")
+                if os.path.isfile(legacy):
+                    # 兼容旧版：exe 同目录的流程库整体迁移到用户数据目录，不丢数据
+                    shutil.copyfile(legacy, DB_PATH)
+                    self._log(f"旧流程库已迁移: {legacy} → {DB_PATH}")
             self.db = sqlite3.connect(DB_PATH)
             self.db.execute("""CREATE TABLE IF NOT EXISTS workflows (
                 name TEXT PRIMARY KEY,

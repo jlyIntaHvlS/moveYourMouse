@@ -1,54 +1,54 @@
-# moveYourMouse 🖱️（鼠标流程助手）
+# moveYourMouse 🖱️
 
-一个绿色单文件的 Windows 鼠标/键盘流程自动化工具：把重复操作做成"步骤卡片"，让程序按顺序替你执行。支持鼠标点击、图像识别点击、按键、文本输入，每个步骤可独立设置延迟。
+**English** | [中文](README_zh.md) | [Français](README_fr.md)
 
-## ✨ 功能特性
+A lightweight, single-file Windows automation tool that turns your repetitive mouse work into **step cards** and replays them for you. Supports mouse clicks, image-recognition clicks, keyboard input, and full mouse-trajectory recording — with per-step delays and a built-in SQLite workflow library.
 
-- **卡片式步骤列表**：每个步骤是一张圆角卡片（按类型着色），点击卡片载入右侧编辑，**拖动卡片直接换位**，图像步骤卡片上直接显示模板缩略图
-- **轨迹录制回放**：点「● 录制」后正常操作鼠标（移动、左/右键点击），按 `Esc` 结束——所有轨迹与点击生成一张「轨迹回放」卡片，播放时按原始节奏重演（录制期间本程序窗口内的点击不会被记录）
-- **多种步骤类型**：鼠标点击（左键/双击/右键）、鼠标移动、图像点击、输入文本（支持中文）、按键（单键/组合键）、等待
-- **图像识别点击**：框选屏幕上的按钮/图标作为模板（编辑区可预览），运行时自动截屏匹配，相似度 ≥ 阈值（默认 90%）才点击，支持多尺度匹配、失败重试、DPI 坐标自动换算
-- **流程存 SQLite 数据库**：流程命名保存/加载/删除（`flows.db`，同目录），旧 JSON 流程首次启动自动迁移
-- **坐标拾取**：移动鼠标到目标位置单击确认，实时显示坐标；或直接框选截屏取图
-- **每步独立延迟**：动作完成后可等待指定秒数，适配页面加载节奏
-- **全局热键**：`F9` 开始播放、`F10` 停止；鼠标甩到屏幕左上角可紧急中止
-- **循环播放**：整个流程可设定循环次数；单步失败可选「跳过继续」不中断流程
-- **排障工具**：全程执行日志 `run.log`，图像匹配结果自动存为 `debug_last_match.png`（红框=识别位置，绿点=点击点）
+## ✨ Features
 
-## 🚀 快速开始
+- **Card-based step list** — every step is a rounded color-coded card: click a card to edit it on the right, **drag cards to reorder**, image steps show a live thumbnail of their template
+- **Step types** — mouse click (left / double / right), mouse move, image click, text input (Unicode-safe via clipboard), key presses (single / combos), wait
+- **Image-recognition clicks** — capture any button/icon on screen as a template, pick **exactly where on the template to click** (defaults to center), and the tool matches it on screen with ≥ threshold confidence (default 90 %), multi-scale matching, retries, and automatic DPI coordinate conversion
+- **Trajectory recording** — hit **Record**, operate your mouse normally, press `Esc`. Your moves and clicks are **split into segments at every click**; name each segment and they become independent editable cards. Playback replays your exact movement rhythm
+- **SQLite workflow library** — name, save, load and delete whole flows (`flows.db`); legacy JSON flows are migrated automatically
+- **Per-step delay** — pause after each action to match page-load rhythm
+- **Global hotkeys** — `F9` start, `F10` stop; slam the mouse into the top-left corner for an emergency abort
+- **Loop playback** — run the whole flow N times; a failed step can be skipped instead of aborting the run
+- **Diagnostics** — full execution log (`run.log`) and annotated match screenshots (`debug_last_match.png`: red box = match, green dot = click point)
 
-### 方式一：直接运行 exe（推荐）
+## 🚀 Quick start
 
-1. 下载 `moveYourMouse.exe`，双击运行（无 Python 环境要求）
-2. 首次启动需解压，约 3~5 秒，属正常现象
+### Option 1 — run the exe (recommended)
 
-### 方式二：Python 运行
+1. Download `moveYourMouse.exe` and double-click (no Python required)
+2. First launch unpacks itself and takes ~3–5 s — that is normal
+
+### Option 2 — run from source
 
 ```bash
 pip install pyautogui pynput pyperclip opencv-python pillow
 python moveYourMouse.py
 ```
 
-要求：Windows 10/11，Python 3.10+
+Requirements: Windows 10/11, Python 3.10+
 
-## 📖 使用说明
+## 📖 Usage
 
-1. 右侧「步骤编辑」选择步骤类型，填好参数，点「添加为新步骤」——左侧出现对应颜色的卡片
-2. 「图像点击」步骤：选好类型后点**「截屏取图」**，在屏幕上按住左键**框选目标按钮/图标**，松开即完成截取，卡片和编辑区会显示模板缩略图——模板尽量小而稳定（只含按钮本身，避开会变化的背景）
-3. **点击任意卡片**载入右侧编辑区修改，改完点「更新选中步骤」；**按住卡片拖动**可上下换位；也可以用上移/下移按钮微调
-4. **录制轨迹**：点「● 录制」→ 正常操作鼠标 → 按 `Esc`（或再点按钮）结束录制。轨迹会**按你的每次点击自动切分成多段**，弹窗中为每段填自定义名称后一键加入流程（也可丢弃重录）；每段是独立卡片，可拖动换位、改延迟，改轨迹本身需重新录制
-5. **自定义步骤名称**：编辑区顶部「步骤名称」对所有类型生效，填了名字的步骤卡片以名字为标题
-6. 顶部填写**流程名称**，点「保存到数据库」存入 `flows.db`；「已有流程」下拉框选择后可「加载」或「删除」
-7. 点「▶ 开始播放」（或按 `F9`），3 秒倒计时后开始执行；需要反复执行的流程设置「循环次数」
+1. Pick a step type in the right-hand editor, fill in the parameters, click **Add** — a card appears on the left
+2. **Image click**: choose the type, click **Capture** and drag a rectangle around the target button/icon. Then click **Pick click point** and choose where inside the template the click should land (default: center). Keep templates small and stable (the button itself, not the changing background around it)
+3. **Click any card** to load it into the editor, change what you need, then **Update selected step**; **drag cards** up/down to reorder (arrow buttons also work)
+4. **Recording**: click **Record** → operate your mouse → press `Esc`. Name each detected segment in the popup and add them all to the flow at once. A track step can only have its delay edited — re-record to change the motion itself
+5. Type a **flow name** and click **Save to database**; pick one in the dropdown to **Load** or **Delete**
+6. Click **▶ Start** (or `F9`) — playback begins after a 3-second countdown; set **Loop count** to repeat
 
-## ⚠️ 注意事项
+## ⚠️ Notes
 
-- **管理员窗口**：如果目标程序以管理员身份运行，普通权限发出的点击会被 Windows 静默拦截（鼠标能动、点击无效）——此时请以管理员身份运行本工具（右键 exe → 以管理员身份运行）
-- **杀毒软件误报**：单文件 exe 包含自动化输入库，个别杀软可能误报，添加信任即可
-- **固定坐标的局限**：界面元素会移动的页面，优先用「图像点击」而不是固定坐标
-- 当前仅支持主显示器；模板匹配基于屏幕外观，界面换肤/改分辨率后需重新截取模板
+- **Elevated windows**: clicks sent to apps running as administrator are silently blocked by Windows — run this tool as administrator too (right-click the exe → Run as administrator)
+- **Antivirus false positives**: the single-file exe bundles input-automation libraries; add a trust rule if flagged
+- **Fixed coordinates**: prefer **image click** over fixed coordinates whenever the UI moves
+- Primary monitor only; templates match screen appearance — re-capture after theme/resolution changes
 
-## 🛠️ 从源码打包 exe
+## 🛠️ Build the exe from source
 
 ```bash
 pip install pyinstaller
@@ -57,18 +57,18 @@ pyinstaller --noconfirm --onefile --windowed --name "moveYourMouse" \
   moveYourMouse.py
 ```
 
-## 📁 目录结构
+## 📁 Layout
 
 ```
 moveYourMouse/
-├── moveYourMouse.py    # 源码（Python，可直接运行）
-├── moveYourMouse.exe   # 绿色单文件版，双击即用
-├── templates/          # 图像点击模板（截屏取图自动生成）
-├── examples/           # 流程示例（JSON，可在首次启动时自动迁移进数据库）
-└── flows.db            # 流程数据库（运行时生成）
+├── moveYourMouse.py    # source (plain Python, runs directly)
+├── moveYourMouse.exe   # self-contained build, double-click to run
+├── templates/          # image-click templates (auto-created)
+├── examples/           # example flows (JSON, auto-migrated to SQLite on first start)
+└── flows.db            # workflow database — stored in %APPDATA%\moveYourMouse at runtime
 ```
 
-运行时自动生成：`run.log`（执行日志）、`debug_last_match.png`（图像匹配标注图）、`flows.db`（流程数据库）。
+Generated at runtime: `run.log` (execution log), `debug_last_match.png` (annotated match), `flows.db` (workflow database, kept in `%APPDATA%\moveYourMouse` so app updates never reset it).
 
 ## License
 
