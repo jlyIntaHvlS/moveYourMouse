@@ -62,8 +62,10 @@ DB_PATH = os.path.join(APP_DIR, "flows.db")
 
 APP_TITLE = "moveYourMouse 鼠标流程助手"
 TYPE_LABELS = {"click": "鼠标点击", "move": "鼠标移动", "image": "图像点击",
-               "text": "输入文本", "key": "按键", "wait": "等待"}
+               "text": "输入文本", "key": "按键", "wait": "等待", "track": "轨迹回放"}
 LABEL2TYPE = {v: k for k, v in TYPE_LABELS.items()}
+# 表单里可选的类型（track 只能通过录制生成）
+FORM_TYPES = ("click", "move", "image", "text", "key", "wait")
 BUTTON_LABELS = {"left": "左键单击", "double": "双击", "right": "右键单击"}
 LABEL2BUTTON = {v: k for k, v in BUTTON_LABELS.items()}
 
@@ -71,9 +73,11 @@ LABEL2BUTTON = {v: k for k, v in BUTTON_LABELS.items()}
 CARD_H = 58
 CARD_GAP = 8
 CARD_COLORS = {"click": "#dbe8f7", "move": "#e6def5", "image": "#d9f0e2",
-               "text": "#fbeeda", "key": "#fadfe5", "wait": "#e4e7eb"}
+               "text": "#fbeeda", "key": "#fadfe5", "wait": "#e4e7eb",
+               "track": "#dcf1f4"}
 CARD_EDGE = {"click": "#4a7fc1", "move": "#7b61c9", "image": "#2fa36b",
-             "text": "#d98f2b", "key": "#c94a6b", "wait": "#8899aa"}
+             "text": "#d98f2b", "key": "#c94a6b", "wait": "#8899aa",
+             "track": "#2b9faf"}
 
 
 class App(tk.Tk):
@@ -88,6 +92,12 @@ class App(tk.Tk):
         self._card_bounds = []
         self._thumb_cache = {}
         self._preview_ref = None
+        self._recording = False
+        self._rec_points = []
+        self._rec_clicks = []
+        self._rec_t0 = 0.0
+        self._rec_listener_m = None
+        self._rec_listener_k = None
         self.running = False
         self._closing = False
         self.status_q = queue.Queue()
@@ -110,7 +120,9 @@ class App(tk.Tk):
         self.btn_start.pack(side="right")
         self.btn_stop = ttk.Button(bar, text="■ 停止", command=self._stop_run, state="disabled")
         self.btn_stop.pack(side="right", padx=4)
-        ttk.Label(bar, text="(F9=开始  F10=停止)  ").pack(side="right")
+        ttk.Label(bar, text="(F9=开始  F10=停止  Esc=停止录制)  ").pack(side="right")
+        self.btn_rec = ttk.Button(bar, text="● 录制", command=self._toggle_record)
+        self.btn_rec.pack(side="right", padx=6)
         self.var_skip = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="出错跳过继续", variable=self.var_skip).pack(side="right", padx=6)
         ttk.Label(bar, text="循环次数: ").pack(side="right")
@@ -157,7 +169,7 @@ class App(tk.Tk):
         ttk.Label(form, text="步骤类型:").grid(row=0, column=0, sticky="e", pady=3)
         self.var_type = tk.StringVar(value=TYPE_LABELS["click"])
         cb = ttk.Combobox(form, textvariable=self.var_type, state="readonly",
-                          values=list(TYPE_LABELS.values()), width=16)
+                          values=[TYPE_LABELS[k] for k in FORM_TYPES], width=16)
         cb.grid(row=0, column=1, sticky="w", pady=3)
         cb.bind("<<ComboboxSelected>>", lambda e: self._refresh_form_fields())
 
@@ -443,12 +455,19 @@ class App(tk.Tk):
             return s.get("key", "")
         if t == "wait":
             return f"{s.get('seconds', 1)} 秒"
+        if t == "track":
+            pts = s.get("points", [])
+            dur = (pts[-1][0] / 1000.0) if pts else 0
+            return f"轨迹 {len(pts)} 点 / {len(s.get('clicks', []))} 击 / {dur:.1f} 秒"
         return ""
 
     # ---------------- 步骤操作 ----------------
     def _collect_validated(self):
         """收集表单并做前置校验，非法返回 None 并弹窗提示。"""
         s = self._collect_form()
+        if s["type"] == "track":
+            messagebox.showinfo(APP_TITLE, "「轨迹回放」通过顶部「● 录制」按钮生成，请操作鼠标后按 Esc 结束录制。")
+            return None
         if s["type"] == "image" and not s.get("path"):
             messagebox.showwarning(APP_TITLE, "图像点击需要先点「截屏取图」截取模板。")
             return None
@@ -472,6 +491,12 @@ class App(tk.Tk):
         idx = self._selected_index()
         if idx is None:
             messagebox.showinfo(APP_TITLE, "请先点击左侧步骤卡片选中一个步骤。")
+            return
+        if self.steps[idx]["type"] == "track":
+            # 轨迹步骤只允许改"完成后延迟"，轨迹本身需重新录制
+            self.steps[idx]["delay"] = max(0.0, self._to_float(self.var_delay.get(), 0.0))
+            self._refresh_tree()
+            self.status_var.set("轨迹步骤已更新延迟（轨迹内容需重新录制生成）。")
             return
         s = self._collect_validated()
         if s is None:
@@ -752,6 +777,135 @@ class App(tk.Tk):
         elif t == "wait":
             self._sleep_stoppable(float(s.get("seconds", 1.0)))
             self._log(f"等待 {s.get('seconds', 1.0)} 秒")
+        elif t == "track":
+            self._exec_track(s)
+
+    # ---------------- 轨迹回放 ----------------
+    def _exec_track(self, s):
+        pts = s.get("points", [])
+        clicks = s.get("clicks", [])
+        if len(pts) < 2:
+            raise RuntimeError("轨迹数据为空，请重新录制")
+        events = [(t, "m", (x, y)) for t, x, y in pts[1:]]
+        events += [(t, "c", (x, y, b)) for t, x, y, b in clicks]
+        events.sort(key=lambda ev: ev[0])
+        prev_t = pts[0][0]
+        for t, kind, payload in events:
+            dt = (t - prev_t) / 1000.0
+            prev_t = t
+            if dt > 0:
+                self._sleep_stoppable(dt)
+                if not self.running:
+                    return
+            if kind == "m":
+                x, y = payload
+                if (x, y) == (0, 0):
+                    continue  # 避免触发左上角紧急中止
+                pyautogui.moveTo(x, y, duration=0, _pause=False)
+            else:
+                x, y, b = payload
+                pyautogui.moveTo(x, y, duration=0.05, _pause=False)
+                if b == "right":
+                    pyautogui.rightClick()
+                else:
+                    pyautogui.click()
+        self._log(f"轨迹回放完成 {len(events)} 事件")
+
+    # ---------------- 轨迹录制 ----------------
+    def _toggle_record(self):
+        if self._recording:
+            self._stop_record()
+        else:
+            self._start_record()
+
+    def _in_own_window(self, x, y):
+        """忽略录制期间发生在本程序窗口内的点击。"""
+        try:
+            rx, ry = self.winfo_rootx(), self.winfo_rooty()
+            return rx - 40 <= x < rx + self.winfo_width() + 40 and ry - 40 <= y < ry + self.winfo_height() + 40
+        except Exception:
+            return False
+
+    def _start_record(self):
+        if self._recording:
+            return
+        if self.running:
+            messagebox.showinfo(APP_TITLE, "流程正在播放，请先停止播放再录制。")
+            return
+        self._recording = True
+        self._rec_points = []
+        self._rec_clicks = []
+        self._rec_t0 = time.time()
+        p = pyautogui.position()
+        self._rec_points.append([0, p[0], p[1]])
+        self.btn_rec.config(text="■ 停止录制 (Esc)")
+        self.status_var.set("录制中：操作鼠标，所有移动与点击将被记录；按 Esc 或点此按钮结束。")
+        self._log("=== 开始录制 ===")
+        self._rec_listener_m = pmouse.Listener(on_click=self._rec_on_click)
+        self._rec_listener_k = pkbd.Listener(on_press=self._rec_on_key)
+        self._rec_listener_m.daemon = True
+        self._rec_listener_k.daemon = True
+        self._rec_listener_m.start()
+        self._rec_listener_k.start()
+        threading.Thread(target=self._rec_worker, daemon=True).start()
+
+    def _rec_worker(self):
+        last = pyautogui.position()
+        counter = 0
+        while self._recording:
+            time.sleep(0.04)
+            p = pyautogui.position()
+            if p != last:
+                last = p
+                self._rec_points.append([int((time.time() - self._rec_t0) * 1000), p[0], p[1]])
+            counter += 1
+            if counter % 25 == 0:  # 约每秒更新一次状态
+                self.status_q.put(f"录制中… 已记录 {len(self._rec_points)} 个移动点 / {len(self._rec_clicks)} 次点击")
+
+    def _rec_on_click(self, x, y, button, pressed):
+        if not pressed or not self._recording:
+            return
+        if self._in_own_window(x, y):
+            return
+        if button == pmouse.Button.left:
+            b = "left"
+        elif button == pmouse.Button.right:
+            b = "right"
+        else:
+            return
+        self._rec_clicks.append([int((time.time() - self._rec_t0) * 1000), x, y, b])
+
+    def _rec_on_key(self, key):
+        if key == pkbd.Key.esc:
+            self.after(0, self._stop_record)
+
+    def _stop_record(self):
+        if not self._recording:
+            return
+        self._recording = False
+        for ln in (self._rec_listener_m, self._rec_listener_k):
+            if ln is not None:
+                try:
+                    ln.stop()
+                except Exception:
+                    pass
+        self._rec_listener_m = None
+        self._rec_listener_k = None
+        p = pyautogui.position()
+        self._rec_points.append([int((time.time() - self._rec_t0) * 1000), p[0], p[1]])
+        self.btn_rec.config(text="● 录制")
+        points, clicks = self._rec_points, self._rec_clicks
+        if len(points) < 2 and not clicks:
+            self.status_var.set("未录到任何鼠标操作，已取消。")
+            self._log("录制取消（无内容）")
+            return
+        dur = points[-1][0] / 1000.0
+        s = {"type": "track", "points": points, "clicks": clicks, "delay": 0.5}
+        self.steps.append(s)
+        self._sel_idx = len(self.steps) - 1
+        self._refresh_tree()
+        self.status_var.set(f"录制完成：{len(points)} 个移动点 / {len(clicks)} 次点击 / {dur:.1f} 秒，已添加「轨迹回放」卡片。")
+        self._log(f"录制完成: {len(points)}点 {len(clicks)}击 {dur:.1f}秒")
 
     # ---------------- 图像识别点击 ----------------
     def _find_on_screen(self, path, thresh=None):
@@ -1003,6 +1157,14 @@ class App(tk.Tk):
     def _on_close(self):
         self._closing = True
         self.running = False
+        if self._recording:
+            self._recording = False
+            for ln in (self._rec_listener_m, self._rec_listener_k):
+                if ln is not None:
+                    try:
+                        ln.stop()
+                    except Exception:
+                        pass
         self._pick_close()
         try:
             self.db.close()
