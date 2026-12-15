@@ -1,0 +1,8 @@
+# Runtime dependencies (D-22: numpy 此前是隐性直接依赖，README 漏列)
+# tkinter 由 Python 发行版自带（Windows/macOS 安装包内置），不列 pip
+numpy
+opencv-python
+pyautogui
+pynput
+Pillow
+pyperclip

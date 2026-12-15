@@ -1,0 +1,18 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # 测试自带 pyautogui/pynput 桩，无需 GUI 依赖；opencv 装 headless 免系统库
+      - run: pip install numpy opencv-python-headless
+      - run: python -m py_compile moveYourMouse.py
+      - run: python tests/test_fixes.py -v

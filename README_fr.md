@@ -27,7 +27,7 @@ Un outil Windows léger et mono-fichier qui transforme vos tâches de souris ré
 ### Option 2 — depuis les sources
 
 ```bash
-pip install pyautogui pynput pyperclip opencv-python pillow
+pip install -r requirements.txt   # 即 pyautogui pynput pyperclip opencv-python pillow numpy
 python moveYourMouse.py
 ```
 

@@ -27,7 +27,7 @@ A lightweight, single-file Windows automation tool that turns your repetitive mo
 ### Option 2 — run from source
 
 ```bash
-pip install pyautogui pynput pyperclip opencv-python pillow
+pip install -r requirements.txt   # 即 pyautogui pynput pyperclip opencv-python pillow numpy
 python moveYourMouse.py
 ```
 

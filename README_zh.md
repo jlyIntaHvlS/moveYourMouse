@@ -27,7 +27,7 @@
 ### 方式二：Python 运行
 
 ```bash
-pip install pyautogui pynput pyperclip opencv-python pillow
+pip install -r requirements.txt   # 即 pyautogui pynput pyperclip opencv-python pillow numpy
 python moveYourMouse.py
 ```
 

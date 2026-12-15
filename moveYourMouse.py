@@ -52,6 +52,50 @@ from pynput import mouse as pmouse
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.05
 
+
+def _imread_u(path, flags=None):
+    """D-02: Windows 下 cv2.imread 只认 ANSI 码页路径——中文目录/中文用户名直接返回
+    None（文件明明存在）。改为 Python 读字节 + cv2.imdecode，任意 Unicode 路径可用。"""
+    flags = cv2.IMREAD_GRAYSCALE if flags is None else flags
+    try:
+        with open(path, "rb") as f:
+            buf = np.frombuffer(f.read(), dtype=np.uint8)
+        if buf.size == 0:
+            return None
+        return cv2.imdecode(buf, flags)
+    except Exception:
+        return None
+
+
+def _imwrite_u(path, img):
+    """D-02: 与 _imread_u 对应——imencode 后由 Python 写文件，规避非 ASCII 路径失效。"""
+    try:
+        ok, buf = cv2.imencode(".png", img)
+        if not ok:
+            return False
+        with open(path, "wb") as f:
+            f.write(buf.tobytes())
+        return True
+    except Exception:
+        return False
+
+
+def _resolve_template(path):
+    """D-09(只读兼容): 旧流程/examples 存的是录机绝对路径，换机必坏。
+    原路径不存在时按文件名回退当前模板目录 → 旧程序目录 → 用户数据目录。
+    不改存储格式（完整修复涉及格式迁移，留待人工决策），只保证运行时能找到图。"""
+    if not path:
+        return path
+    if os.path.isfile(path):
+        return path
+    name = os.path.basename(path.replace("\\", "/"))
+    if name:
+        for d in (TEMPLATE_DIR, LEGACY_TEMPLATE_DIR, os.path.join(DATA_DIR, "templates")):
+            cand = os.path.join(d, name)
+            if os.path.isfile(cand):
+                return cand
+    return path
+
 MOVE_DURATION = 0.1  # all mouse moves finish within 100ms
 # When packaged as exe, __file__ points to the temp extraction dir;
 # logs/templates/db must follow the exe directory
@@ -59,15 +103,40 @@ if getattr(sys, "frozen", False):
     APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
 else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
-TEMPLATE_DIR = os.path.join(APP_DIR, "templates")
-LOG_PATH = os.path.join(APP_DIR, "run.log")
-DEBUG_IMG = os.path.join(APP_DIR, "debug_last_match.png")
-# Keep the flow database in a fixed user-data directory, decoupled from the exe
+# Persistent data lives in a fixed user-data directory, decoupled from the exe
 # location — updating/moving the exe never resets your flows
 _data_root = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
 DATA_DIR = os.path.join(_data_root, "moveYourMouse")
 DB_PATH = os.path.join(DATA_DIR, "flows.db")
 SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
+LOCK_PATH = os.path.join(DATA_DIR, "app.lock")
+
+
+def _is_writable_dir(d):
+    """目录可创建且可写？装进 Program Files 等只读位置时返回 False（D-13）。"""
+    try:
+        os.makedirs(d, exist_ok=True)
+        probe = os.path.join(d, ".wym_write_test")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("1")
+        os.remove(probe)
+        return True
+    except Exception:
+        return False
+
+
+# D-13: 日志/模板/调试图优先程序目录（保持旧行为）；程序目录只读时整体回退到
+# 用户数据目录——此前装 Program Files 会导致日志静默全丢、截屏取图必败。
+# 旧位置模板仍可命中（见 _resolve_template）。
+_RES_DIR = APP_DIR if _is_writable_dir(APP_DIR) else DATA_DIR
+try:  # D-13: 回退目录须即刻确保存在，否则首条日志写入失败会触发 D-19 熔断、日志全灭
+    os.makedirs(_RES_DIR, exist_ok=True)
+except Exception:
+    pass
+LEGACY_TEMPLATE_DIR = os.path.join(APP_DIR, "templates")
+TEMPLATE_DIR = os.path.join(_RES_DIR, "templates")
+LOG_PATH = os.path.join(_RES_DIR, "run.log")
+DEBUG_IMG = os.path.join(_RES_DIR, "debug_last_match.png")
 
 # ---------------- i18n ----------------
 LANG_CHOICES = ("en", "zh", "fr")
@@ -78,7 +147,10 @@ LANG_D2K = {v: k for k, v in LANG_DISPLAY.items()}
 def _load_settings():
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        # D-14: 文件是合法 JSON 但不是对象（列表/字符串/null）时，
+        # 旧代码 .get 直接 AttributeError、模块级崩溃
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -90,6 +162,69 @@ def _save_setting(key, value):
         st[key] = value
         with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
             json.dump(st, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def _pid_alive(pid):
+    """D-07: 判断 PID 存活。Windows 用 OpenProcess（os.kill 在 NT 上语义不可靠），
+    POSIX 用 signal 0。"""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            code = ctypes.c_ulong()
+            ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+            k32.CloseHandle(h)
+            return bool(ok) and code.value == 259  # STILL_ACTIVE
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _acquire_single_instance():
+    """D-07: 锁文件单实例守卫；False=另一实例在运行。
+    语言重启的子进程读到 'restart <pid>' 标记时，最多等 8 秒让旧实例退出再接管，
+    避免把合法重启误杀；守卫自身异常一律放行（宁可双开也不锁死用户）。"""
+    try:
+        raw = ""
+        try:
+            with open(LOCK_PATH, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+        except OSError:
+            raw = ""
+        parts = raw.split()
+        pid = int(parts[-1]) if parts and parts[-1].lstrip("-").isdigit() else -1
+        if pid > 0 and pid != os.getpid() and _pid_alive(pid):
+            if len(parts) < 2 or parts[0] != "restart":
+                return False
+            deadline = time.time() + 8.0
+            while _pid_alive(pid) and time.time() < deadline:
+                time.sleep(0.2)
+            if _pid_alive(pid):
+                return False
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(LOCK_PATH, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+        return True
+    except Exception:
+        return True
+
+
+def _release_single_instance():
+    """D-07: 退出时释放锁（仅当锁属于本进程才删，避免误删重启子进程的新锁）。"""
+    try:
+        with open(LOCK_PATH, "r", encoding="utf-8") as f:
+            if f.read().strip() == str(os.getpid()):
+                os.remove(LOCK_PATH)
     except Exception:
         pass
 
@@ -191,6 +326,14 @@ STRINGS = {
         "tl_too_short": "Resulting track would be too short — cancelled.",
         "tl_no_orig": "No original take kept yet — nothing to restore.",
         "rec_playing_conflict": "Recording in progress — stop it first (Esc) before playback.",
+        "already_running": "moveYourMouse is already running — only one instance is allowed.",
+        "stop_pending": "Previous run is stopping — try again in a moment.",
+        "key_unknown": "Unknown key(s): {} — check the spelling (e.g. enter, ctrl+s).",
+        "db_unavailable": "Flow database unavailable (init failed); Save/Load/Delete are disabled.\nPath: {}\nReason: {}",
+        "flow_save_failed": "Saving the flow failed: {}",
+        "flow_load_failed": "Loading the flow failed: {}",
+        "flow_delete_failed": "Deleting the flow failed: {}",
+        "tpl_small": "Template image is too small ({}x{}) — capture a larger area (at least 8 px per side).",
     },
     "zh": {
         "app_title": "moveYourMouse 鼠标流程助手",
@@ -284,6 +427,14 @@ STRINGS = {
         "tl_too_short": "裁剪后轨迹太短，已取消。",
         "tl_no_orig": "没有可还原的原始轨迹（尚未剪辑过）。",
         "rec_playing_conflict": "正在录制中，请先停止录制（Esc）再播放。",
+        "already_running": "moveYourMouse 已在运行——本程序仅允许单实例。",
+        "stop_pending": "上一轮播放正在停止，请稍候片刻再试。",
+        "key_unknown": "未知按键：{} ——请检查拼写（如 enter、ctrl+s）。",
+        "db_unavailable": "流程数据库不可用（初始化失败），保存/加载/删除已禁用。\n路径：{}\n原因：{}",
+        "flow_save_failed": "保存流程失败：{}",
+        "flow_load_failed": "加载流程失败：{}",
+        "flow_delete_failed": "删除流程失败：{}",
+        "tpl_small": "模板图片过小（{}x{}）——请框选更大的区域（每边至少 8 像素）。",
     },
     "fr": {
         "app_title": "moveYourMouse Assistant de flux souris",
@@ -377,6 +528,14 @@ STRINGS = {
         "tl_too_short": "La trajectoire résultante serait trop courte — annulé.",
         "tl_no_orig": "Aucune prise d'origine conservée — rien à restaurer.",
         "rec_playing_conflict": "Enregistrement en cours — arrêtez-le d'abord (Échap) avant la lecture.",
+        "already_running": "moveYourMouse est déjà ouvert — une seule instance est autorisée.",
+        "stop_pending": "L'exécution précédente s'arrête — réessayez dans un instant.",
+        "key_unknown": "Touche(s) inconnue(s) : {} — vérifiez l'orthographe (ex. enter, ctrl+s).",
+        "db_unavailable": "Base de flux indisponible (échec d'initialisation) ; Enregistrer/Charger/Supprimer désactivés.\nChemin : {}\nMotif : {}",
+        "flow_save_failed": "Échec de l'enregistrement du flux : {}",
+        "flow_load_failed": "Échec du chargement du flux : {}",
+        "flow_delete_failed": "Échec de la suppression du flux : {}",
+        "tpl_small": "Image modèle trop petite ({}x{}) — capturez une zone plus grande (8 px minimum par côté).",
     },
 }
 
@@ -392,6 +551,9 @@ TYPE_LABELS = {"click": S("type_click"), "move": S("type_move"), "image": S("typ
 FORM_TYPES = ("click", "move", "image", "text", "key", "wait")
 LABEL2TYPE = {v: k for k, v in TYPE_LABELS.items()}
 BUTTON_LABELS = {"left": S("btn_left"), "double": S("btn_double"), "right": S("btn_right")}
+# D-01: 下拉框存的是本地化显示名，此反向映射把显示名换回内部键（left/double/right），
+# 未知值统一回退 "left"——修复 UI 永远造不出右键/双击步骤的断链
+LABEL2BUTTON = {v: k for k, v in BUTTON_LABELS.items()}
 
 # 卡片外观（浅色主题）
 CARD_H = 58
@@ -424,16 +586,23 @@ class App(tk.Tk):
         self._rec_listener_k = None
         self.running = False
         self._closing = False
+        # D-03: 每轮播放持有独立停止事件与线程引用，不再共用裸布尔——
+        # F10→F9 快速切换不会双 worker 并踩鼠标，旧轮 finally 也掐不死新轮
+        self._run_stop = None
+        self._run_thread = None
         self.status_q = queue.Queue()
+        self._ui_q = queue.Queue()   # D-04: 监听线程 → 主线程任务队列
+        self._rec_win_rect = None    # D-04: 主窗口矩形快照（主线程刷新，监听回调只读）
         self._pick_top = None
         self._m_listener = None
         self._k_listener = None
         self._build_ui()
         self._init_db()
         self.after(100, self._poll_status)
-        hk = pkbd.Listener(on_press=self._on_hotkey)
-        hk.daemon = True
-        hk.start()
+        # D-17: 保留热键监听引用，退出时 stop，卸掉残留的全局 F9/F10 钩子
+        self._hk_listener = pkbd.Listener(on_press=self._on_hotkey)
+        self._hk_listener.daemon = True
+        self._hk_listener.start()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ---------------- UI ----------------
@@ -464,12 +633,15 @@ class App(tk.Tk):
         ttk.Label(bar2, text=S("flow_name")).pack(side="left")
         self.var_flowname = tk.StringVar(value=S("default_flow"))
         ttk.Entry(bar2, textvariable=self.var_flowname, width=14).pack(side="left")
-        ttk.Button(bar2, text=S("save_db"), command=self._save_workflow).pack(side="left", padx=4)
+        self.btn_save_flow = ttk.Button(bar2, text=S("save_db"), command=self._save_workflow)
+        self.btn_save_flow.pack(side="left", padx=4)
         ttk.Label(bar2, text=S("existing_flows")).pack(side="left")
         self.cbb_flows = ttk.Combobox(bar2, state="readonly", width=14, values=[])
         self.cbb_flows.pack(side="left")
-        ttk.Button(bar2, text=S("load"), command=self._load_workflow).pack(side="left", padx=4)
-        ttk.Button(bar2, text=S("delete"), command=self._delete_workflow).pack(side="left")
+        self.btn_load_flow = ttk.Button(bar2, text=S("load"), command=self._load_workflow)
+        self.btn_load_flow.pack(side="left", padx=4)
+        self.btn_del_flow = ttk.Button(bar2, text=S("delete"), command=self._delete_workflow)
+        self.btn_del_flow.pack(side="left")
         ttk.Label(bar2, text=S("stored_note")).pack(side="left")
 
         main = ttk.Frame(self, padding=(8, 0, 8, 4))
@@ -520,7 +692,7 @@ class App(tk.Tk):
 
         self.lbl_btn = ttk.Label(form, text=S("mouse_button"))
         self.lbl_btn.grid(row=3, column=0, sticky="e", pady=3)
-        self.var_btn = tk.StringVar(value="left")
+        self.var_btn = tk.StringVar(value=BUTTON_LABELS["left"])  # D-01: 与下拉 values 同为显示名
         self.cbb_btn = ttk.Combobox(form, textvariable=self.var_btn, state="readonly",
                                     values=[BUTTON_LABELS[k] for k in ("left", "double", "right")], width=16)
         self.cbb_btn.grid(row=3, column=1, sticky="w", pady=3)
@@ -658,15 +830,21 @@ class App(tk.Tk):
         return c.create_polygon(pts, smooth=True, **kw)
 
     def _get_thumb(self, path):
+        """D-21: 缓存键含文件 mtime——同名文件被替换后自动失效；上限 200 防无界增长。"""
         try:
-            if path in self._thumb_cache:
-                return self._thumb_cache[path]
+            path = _resolve_template(path)  # D-09: 旧流程绝对路径在他机也能命中模板目录
             if not path or not os.path.isfile(path):
                 return None
+            key = (path, os.path.getmtime(path))
+            cached = self._thumb_cache.get(key)
+            if cached is not None:
+                return cached
             img = Image.open(path)
             img.thumbnail((72, 46))
             ph = ImageTk.PhotoImage(img)
-            self._thumb_cache[path] = ph
+            if len(self._thumb_cache) >= 200:
+                self._thumb_cache.clear()
+            self._thumb_cache[key] = ph
             return ph
         except Exception:
             return None
@@ -713,7 +891,7 @@ class App(tk.Tk):
             messagebox.showinfo(APP_TITLE, S("need_template_msg"))
             return
         w, h = img.size
-        scale = max(2, min(6, 260 // max(1, max(w, h)) or 2))
+        scale = max(1, min(6, 260 // max(1, max(w, h)) or 2))  # D-16: 大图不再强制 2 倍虚放大，比例与点击命中一致
         disp = img.resize((w * scale, h * scale), Image.NEAREST)
         pt = self._get_click_point(img.size)
 
@@ -825,8 +1003,21 @@ class App(tk.Tk):
             self._log("步骤拖动换位")
         self._drag = None
 
+    @staticmethod
+    def _wheel_step(delta):
+        """D-25: 滚轮格数归一。Windows 鼠标 delta=±120/格；Linux/mac 触控板常见 ±1。
+        旧公式假定 120 的倍数，触控板上恒为 0、滚不动。"""
+        if not delta:
+            return 0
+        a = abs(int(delta))
+        if a >= 120:
+            return max(1, a // 120 * 8)
+        if a >= 60:
+            return 4
+        return 1
+
     def _card_wheel(self, e):
-        self.flow.yview_scroll(-1 * int(e.delta / 120 * 8), "units")
+        self.flow.yview_scroll(-1 * self._wheel_step(e.delta), "units")
 
     def _selected_index(self):
         if self._sel_idx is not None and 0 <= self._sel_idx < len(self.steps):
@@ -834,13 +1025,23 @@ class App(tk.Tk):
         return None
 
     # ---------------- 工具 ----------------
+    _log_broken = False  # D-19: 日志首次失败后不再重试，避免每条日志抛异常拖死性能
+
     @staticmethod
     def _log(msg):
+        if App._log_broken:
+            return
         try:
+            # D-19: run.log 原先无限追加；超 2MB 轮转一代（.1），防日志膨胀占盘
+            try:
+                if os.path.getsize(LOG_PATH) > 2 * 1024 * 1024:
+                    os.replace(LOG_PATH, LOG_PATH + ".1")
+            except OSError:
+                pass  # 首次写入（文件不存在）或轮转失败：继续正常追加
             with open(LOG_PATH, "a", encoding="utf-8") as f:
                 f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {msg}\n")
         except Exception:
-            pass
+            App._log_broken = True
 
     @staticmethod
     def _to_float(v, d):
@@ -865,11 +1066,11 @@ class App(tk.Tk):
             s["x"] = self._to_int(self.var_x.get(), 0)
             s["y"] = self._to_int(self.var_y.get(), 0)
         if t == "click":
-            s["button"] = self.var_btn.get() if self.var_btn.get() in BUTTON_LABELS else "left"
+            s["button"] = LABEL2BUTTON.get(self.var_btn.get(), "left")
         if t == "image":
             s["path"] = self.var_img.get().strip()
             s["threshold"] = min(1.0, max(0.5, self._to_float(self.var_thresh.get(), 0.9)))
-            s["button"] = self.var_btn.get() if self.var_btn.get() in BUTTON_LABELS else "left"
+            s["button"] = LABEL2BUTTON.get(self.var_btn.get(), "left")
             s["retries"] = min(20, max(1, self._to_int(self.var_retry.get(), 3)))
             s["retry_wait"] = max(0.0, self._to_float(self.var_secs.get(), 1.0))
             try:
@@ -892,7 +1093,7 @@ class App(tk.Tk):
         self.var_stepname.set(s.get("name", ""))
         self.var_x.set(str(s.get("x", 0)))
         self.var_y.set(str(s.get("y", 0)))
-        self.var_btn.set(s.get("button", "left") if s.get("button", "left") in BUTTON_LABELS else "left")
+        self.var_btn.set(BUTTON_LABELS.get(s.get("button", "left"), BUTTON_LABELS["left"]))
         self.var_text.set(s.get("text", s.get("key", "")))
         self.var_secs.set(str(s.get("seconds", s.get("retry_wait", 1.0))))
         self.var_img.set(s.get("path", ""))
@@ -988,11 +1189,17 @@ class App(tk.Tk):
         idx = self._selected_index()
         if idx is None:
             return
-        del self.steps[idx]
+        removed = self.steps.pop(idx)
+        # D-21: 删掉的图像步骤缩略图主动出缓存，不再随编辑堆积
+        tp = removed.get("path")
+        if tp:
+            for k in [k for k in self._thumb_cache if k[0] == tp]:
+                self._thumb_cache.pop(k, None)
         if self.steps:
             self._sel_idx = min(idx, len(self.steps) - 1)
-            if idx < len(self.steps):
-                self._fill_form(self.steps[self._sel_idx])
+            # D-08: 删除后无条件把表单刷成新选中步骤——原先删末卡不刷表单，
+            # 「选中」与「表单」脱同步，再点更新会把旧数据覆写到无辜步骤
+            self._fill_form(self.steps[self._sel_idx])
         else:
             self._sel_idx = None
         self._refresh_tree()
@@ -1047,13 +1254,13 @@ class App(tk.Tk):
             return
         if button == pmouse.Button.left:
             px, py = pyautogui.position()
-            self.after(0, lambda: self._pick_done(px, py))
+            self._ui_q.put(lambda: self._pick_done(px, py))
         elif button == pmouse.Button.right:
-            self.after(0, self._pick_cancel)
+            self._ui_q.put(self._pick_cancel)
 
     def _on_pick_key(self, key):
         if key == pkbd.Key.esc:
-            self.after(0, self._pick_cancel)
+            self._ui_q.put(self._pick_cancel)
 
     def _pick_done(self, x, y):
         self.var_x.set(str(x))
@@ -1181,10 +1388,12 @@ class App(tk.Tk):
         new = LANG_D2K.get(self.var_lang.get())
         if not new or new == LANG:
             return
-        _save_setting("lang", new)
+        # D-05: 原先在用户确认前就落盘——点「否」后下次重启语言照样变。
+        # 现在确认之后才写盘，重启失败还会回滚。
         if not messagebox.askyesno(APP_TITLE, S("lang_restart")):
             self.var_lang.set(LANG_DISPLAY[LANG])
             return
+        _save_setting("lang", new)
         exe = sys.executable
         if getattr(sys, "frozen", False):
             args = [exe]
@@ -1198,8 +1407,16 @@ class App(tk.Tk):
             env.pop("_MEIPASS2", None)
             for k in [k for k in env if k.startswith("_PYI_")]:
                 env.pop(k, None)
+            # D-07: 重启场景先写标记锁，子进程据此等待旧实例退出而不是判「双开」
+            try:
+                with open(LOCK_PATH, "w", encoding="utf-8") as f:
+                    f.write(f"restart {os.getpid()}")
+            except Exception:
+                pass
             subprocess.Popen(args, close_fds=True, env=env)
         except Exception:
+            # 重启失败：回滚已落盘的新语言与下拉框，避免半应用状态
+            _save_setting("lang", LANG)
             self.var_lang.set(LANG_DISPLAY[LANG])
             return
         self._on_close()
@@ -1209,12 +1426,22 @@ class App(tk.Tk):
         if self._closing:
             return
         try:
+            # D-04: 监听线程里不直接碰 after/Tcl（跨线程契约外，偶发崩溃源），
+            # 改为投递 _ui_q，由 _poll_status 在主线程统一执行
             if key == pkbd.Key.f9:
-                self.after(0, self._start_run)
+                self._ui_q.put(self._start_run)
             elif key == pkbd.Key.f10:
-                self.after(0, self._stop_run)
+                self._ui_q.put(self._stop_run)
         except Exception:
             pass
+
+    def _own_window_rect(self):
+        """D-04: 主线程读取主窗口矩形，缓存给录制点击过滤器使用。"""
+        try:
+            return (self.winfo_rootx(), self.winfo_rooty(),
+                    self.winfo_width(), self.winfo_height())
+        except Exception:
+            return self._rec_win_rect
 
     def _start_run(self):
         if self._recording:
@@ -1228,15 +1455,28 @@ class App(tk.Tk):
             loops = max(1, int(float(self.var_loops.get())))
         except Exception:
             loops = 1
+        prev = self._run_thread
+        if prev is not None and prev.is_alive():
+            self.status_var.set(S("stop_pending"))  # D-03: 上一轮未退出，拒绝并起双 worker
+            return
         self.running = True
+        self._run_stop = threading.Event()
         self.btn_start.config(state="disabled")
         self.btn_stop.config(state="normal")
-        threading.Thread(target=self._run_worker,
-                         args=(list(self.steps), loops, bool(self.var_skip.get())),
-                         daemon=True).start()
+        self._run_thread = threading.Thread(
+            target=self._run_worker,
+            args=(list(self.steps), loops, bool(self.var_skip.get()), self._run_stop),
+            daemon=True)
+        self._run_thread.start()
 
     def _stop_run(self):
         self.running = False
+        # D-03: 停止走事件唤醒；短暂 join 收敛退出窗口，消除 F10→F9 竞态
+        if self._run_stop is not None:
+            self._run_stop.set()
+        t = self._run_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=1.5)
 
     def _try_run_selected(self):
         if self._recording:
@@ -1248,19 +1488,35 @@ class App(tk.Tk):
             return
         if self.running:
             return
+        prev = self._run_thread
+        if prev is not None and prev.is_alive():
+            self.status_var.set(S("stop_pending"))  # D-03: 同 _start_run，防双 worker
+            return
         self.running = True
+        self._run_stop = threading.Event()
         self.btn_start.config(state="disabled")
         self.btn_stop.config(state="normal")
-        threading.Thread(target=self._run_worker,
-                         args=([self.steps[idx]], 1, bool(self.var_skip.get())),
-                         daemon=True).start()
+        self._run_thread = threading.Thread(
+            target=self._run_worker,
+            args=([self.steps[idx]], 1, bool(self.var_skip.get()), self._run_stop),
+            daemon=True)
+        self._run_thread.start()
 
-    def _sleep_stoppable(self, seconds):
+    def _is_stop(self, stop_ev):
+        """D-03: 统一停止谓词——优先本轮事件；无事件（兼容旧调用）退回 running 布尔。"""
+        if stop_ev is not None:
+            return stop_ev.is_set()
+        return not self.running
+
+    def _sleep_stoppable(self, seconds, stop_ev=None):
+        ev = stop_ev if stop_ev is not None else self._run_stop
         end = time.time() + seconds
-        while self.running and time.time() < end:
+        while time.time() < end:
+            if self._is_stop(ev):
+                return
             time.sleep(min(0.1, max(0.01, end - time.time())))
 
-    def _exec_step(self, s):
+    def _exec_step(self, s, stop_ev=None):
         t = s["type"]
         if t == "click":
             pyautogui.moveTo(s["x"], s["y"], duration=MOVE_DURATION)
@@ -1278,26 +1534,31 @@ class App(tk.Tk):
             pyautogui.moveTo(s["x"], s["y"], duration=MOVE_DURATION)
             self._log(f"鼠标移动 ({s['x']}, {s['y']}) 实际{tuple(pyautogui.position())}")
         elif t == "image":
-            self._exec_image_step(s)
+            self._exec_image_step(s, stop_ev)
         elif t == "text":
             pyperclip.copy(s["text"])
             pyautogui.hotkey("ctrl", "v")
             self._log(f"输入文本 len={len(s.get('text', ''))}")
         elif t == "key":
             parts = [p.strip().lower() for p in s.get("key", "").split("+") if p.strip()]
+            # D-11: Windows 后端对未知键静默 return 且日志反记成功——本地先校验，
+            # 未知键抛错交由 skip/stop 分支如实处理（行为变更：原静默假成功，现如实报错）
+            bad = [p for p in parts if p not in pyautogui.KEYBOARD_KEYS]
+            if bad:
+                raise RuntimeError(S("key_unknown").format(", ".join(bad)))
             if len(parts) > 1:
                 pyautogui.hotkey(*parts)
             elif parts:
                 pyautogui.press(parts[0])
             self._log(f"按键 {s.get('key', '')}")
         elif t == "wait":
-            self._sleep_stoppable(float(s.get("seconds", 1.0)))
+            self._sleep_stoppable(float(s.get("seconds", 1.0)), stop_ev)
             self._log(f"等待 {s.get('seconds', 1.0)} 秒")
         elif t == "track":
-            self._exec_track(s)
+            self._exec_track(s, stop_ev)
 
     # ---------------- 轨迹回放 ----------------
-    def _exec_track(self, s):
+    def _exec_track(self, s, stop_ev=None):
         pts = s.get("points", [])
         clicks = s.get("clicks", [])
         if len(pts) < 2:
@@ -1314,8 +1575,8 @@ class App(tk.Tk):
             dt = (t - prev_t) / 1000.0 / speed
             prev_t = t
             if dt > 0:
-                self._sleep_stoppable(dt)
-                if not self.running:
+                self._sleep_stoppable(dt, stop_ev)
+                if self._is_stop(stop_ev):
                     return
             if kind == "m":
                 x, y = payload
@@ -1324,8 +1585,13 @@ class App(tk.Tk):
                 pyautogui.moveTo(x, y, duration=0, _pause=False)
             else:
                 x, y, b = payload
+                # D-22: 点击执行前最后一步检查停止位——F10 之后不再漏点
+                if self._is_stop(stop_ev):
+                    return
                 pyautogui.moveTo(x, y, duration=0.05, _pause=False)
-                if b == "right":
+                if b == "double":  # D-01 连带：录制到的双击按双击回放（此前落回单击）
+                    pyautogui.doubleClick()
+                elif b == "right":
                     pyautogui.rightClick()
                 else:
                     pyautogui.click()
@@ -1339,12 +1605,13 @@ class App(tk.Tk):
             self._start_record()
 
     def _in_own_window(self, x, y):
-        """忽略录制期间发生在本程序窗口内的点击。"""
-        try:
-            rx, ry = self.winfo_rootx(), self.winfo_rooty()
-            return rx - 40 <= x < rx + self.winfo_width() + 40 and ry - 40 <= y < ry + self.winfo_height() + 40
-        except Exception:
+        """忽略录制期间发生在本程序窗口内的点击。
+        D-04: 只读主线程维护的矩形快照，不再在 pynput 监听线程里调 winfo_*。"""
+        rect = self._rec_win_rect
+        if rect is None:
             return False
+        rx, ry, w, h = rect
+        return rx - 40 <= x < rx + w + 40 and ry - 40 <= y < ry + h + 40
 
     def _start_record(self):
         if self._recording:
@@ -1356,6 +1623,7 @@ class App(tk.Tk):
         self._rec_points = []
         self._rec_clicks = []
         self._rec_t0 = time.time()
+        self._rec_win_rect = self._own_window_rect()  # D-04: 开录时先取一次窗口矩形
         p = pyautogui.position()
         self._rec_points.append([0, p[0], p[1]])
         self.btn_rec.config(text=S("stop_rec"))
@@ -1397,7 +1665,7 @@ class App(tk.Tk):
 
     def _rec_on_key(self, key):
         if key == pkbd.Key.esc:
-            self.after(0, self._stop_record)
+            self._ui_q.put(self._stop_record)
 
     def _stop_record(self):
         if not self._recording:
@@ -1435,6 +1703,9 @@ class App(tk.Tk):
             added += 1
         self._sel_idx = len(self.steps) - added
         self._refresh_tree()
+        if self.steps:
+            # D-08: 录制结束同样让表单与选中保持一致（此前表单还停在上一步内容）
+            self._fill_form(self.steps[self._sel_idx])
         self.status_var.set(S("rec_done_status").format(added))
         self._log(f"录制完成: {len(points)}点 {len(clicks)}击 → {added} 段")
 
@@ -1479,7 +1750,7 @@ class App(tk.Tk):
             inner.configure(yscrollcommand=sb.set)
             inner.pack(side="left", fill="both", expand=True)
             sb.pack(side="right", fill="y")
-            inner.bind("<MouseWheel>", lambda e: inner.yview_scroll(-1 * int(e.delta / 120 * 8), "units"))
+            inner.bind("<MouseWheel>", lambda e: inner.yview_scroll(-1 * self._wheel_step(e.delta), "units"))
             parent = holder
         else:
             parent = wrap
@@ -1668,9 +1939,12 @@ class App(tk.Tk):
         scr = pyautogui.size()
         color = cv2.cvtColor(np.array(pyautogui.screenshot()), cv2.COLOR_RGB2BGR)
         screen = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
-        tpl_img = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+        tpl_img = _imread_u(path)
         if tpl_img is None:
             raise RuntimeError(S("tpl_read_failed").format(path))
+        if min(tpl_img.shape[:2]) < 8:
+            # D-23: 过小模板在 8x8 滑窗下无区分度，之前报「未找到」误导方向；现如实报尺寸不足
+            raise RuntimeError(S("tpl_small").format(tpl_img.shape[1], tpl_img.shape[0]))
         if float(tpl_img.std()) < 3.0:
             raise RuntimeError(S("tpl_solid"))
         best = (-1.0, (0, 0), tpl_img.shape, 1.0)
@@ -1699,7 +1973,7 @@ class App(tk.Tk):
             cv2.circle(dbg, (px + tw // 2, py + th // 2), 5, (0, 255, 0), -1)
             cv2.putText(dbg, f"{score:.2f} x{scale:.2f}", (px, max(14, py - 6)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 1)
-            cv2.imwrite(DEBUG_IMG, dbg)
+            _imwrite_u(DEBUG_IMG, dbg)
         except Exception:
             pass
         # 截图空间 → 光标空间 换算比（DPI 缩放不一致时自动校正）
@@ -1709,8 +1983,8 @@ class App(tk.Tk):
                   f"位置({px},{py}) 尺寸{tw}x{th} 屏幕{scr.width}x{scr.height} 截图{color.shape[1]}x{color.shape[0]}")
         return best + ((sx, sy), (tpl_img.shape[1], tpl_img.shape[0]))
 
-    def _exec_image_step(self, s):
-        path = s.get("path", "")
+    def _exec_image_step(self, s, stop_ev=None):
+        path = _resolve_template(s.get("path", ""))
         if not path or not os.path.isfile(path):
             raise RuntimeError(S("tpl_missing").format(path))
         thresh = float(s.get("threshold", 0.9))
@@ -1744,14 +2018,14 @@ class App(tk.Tk):
                 return
             best_score = max(best_score, score)
             if attempt < retries:
-                self._sleep_stoppable(float(s.get("retry_wait", 1.0)))
-                if not self.running:
+                self._sleep_stoppable(float(s.get("retry_wait", 1.0)), stop_ev)
+                if self._is_stop(stop_ev):
                     return
         if best_score <= 0:
             raise RuntimeError(S("img_nomatch_hard"))
         raise RuntimeError(S("img_nomatch").format(f"{thresh:.0%}", f"{best_score:.0%}"))
 
-    def _run_worker(self, steps, loops, skip_on_fail):
+    def _run_worker(self, steps, loops, skip_on_fail, stop_ev=None):
         try:
             try:
                 shot = pyautogui.screenshot()
@@ -1760,20 +2034,23 @@ class App(tk.Tk):
                 pass
             for i in range(3, 0, -1):
                 self.status_q.put(S("countdown").format(i))
-                self._sleep_stoppable(1.0)
-                if not self.running:
+                self._sleep_stoppable(1.0, stop_ev)
+                if self._is_stop(stop_ev):
                     return
             for lp in range(loops):
                 for i, s in enumerate(steps, 1):
-                    if not self.running:
+                    if self._is_stop(stop_ev):
                         return
                     label = S("step_label").format(i, s.get('name') or TYPE_LABELS[s['type']])
                     self.status_q.put(S("round_msg").format(lp + 1, loops, label, self._summarize(s)))
                     try:
-                        self._exec_step(s)
+                        self._exec_step(s, stop_ev)
                     except pyautogui.FailSafeException:
                         self.status_q.put(S("failsafe"))
                         self._log("紧急中止（鼠标移到屏幕左上角）")
+                        # D-03: 置本轮事件（只停自己），running 布尔兜底旧路径
+                        if stop_ev is not None:
+                            stop_ev.set()
                         self.running = False
                         return
                     except Exception as e:
@@ -1781,21 +2058,34 @@ class App(tk.Tk):
                         self._log(msg)
                         if skip_on_fail:
                             self.status_q.put(msg + S("skipped_cont"))
-                            self._sleep_stoppable(float(s.get("delay", 0.0)))
+                            self._sleep_stoppable(float(s.get("delay", 0.0)), stop_ev)
                             continue
                         self.status_q.put(msg + S("not_skipped"))
                         return
-                    self._sleep_stoppable(float(s.get("delay", 0.0)))
+                    self._sleep_stoppable(float(s.get("delay", 0.0)), stop_ev)
             self.status_q.put(S("play_done").format(loops))
             self._log("=== 播放完成 ===")
         except Exception as e:
             self.status_q.put(S("exec_error").format(e))
             self._log(f"执行出错: {e}")
         finally:
-            self.running = False
+            # D-03: 只清自己这轮的标志——旧 worker 退出绝不再掐死已开始的新轮
+            if stop_ev is None or self._run_stop is stop_ev:
+                self.running = False
             self.status_q.put("__DONE__")
 
     def _poll_status(self):
+        try:  # D-04: 监听线程排队的动作在主线程执行，Tk 保持单线程
+            while True:
+                fn = self._ui_q.get_nowait()
+                try:
+                    fn()
+                except Exception as e:
+                    self._log(f"UI 任务执行异常: {e}")
+        except queue.Empty:
+            pass
+        if self._recording:
+            self._rec_win_rect = self._own_window_rect()  # D-04: 窗口矩形随移动/缩放保鲜
         try:
             while True:
                 msg = self.status_q.get_nowait()
@@ -1832,6 +2122,17 @@ class App(tk.Tk):
                 self._migrate_json_flows()
             self._refresh_flow_list()
         except Exception as e:
+            # D-06: 失败时置 None、禁用保存/加载/删除按钮并给状态提示——
+            # 此前 db 属性缺失，三个按钮变静默死钮（windowed 下无 traceback）
+            self.db = None
+            for b in (getattr(self, "btn_save_flow", None), getattr(self, "btn_load_flow", None),
+                      getattr(self, "btn_del_flow", None)):
+                if b is not None:
+                    try:
+                        b.config(state="disabled")
+                    except Exception:
+                        pass
+            self.status_var.set(S("db_unavailable").format(DB_PATH, e))
             messagebox.showerror(APP_TITLE, S("db_init_failed").format(e, DB_PATH))
 
     def _migrate_json_flows(self):
@@ -1865,12 +2166,21 @@ class App(tk.Tk):
             self._log(f"自动迁移 {imported} 个 JSON 流程到数据库")
 
     def _refresh_flow_list(self):
+        if self.db is None:  # D-06: 库不可用时列表直接清空，不炸
+            try:
+                self.cbb_flows["values"] = []
+            except Exception:
+                pass
+            return
         rows = self.db.execute("SELECT name FROM workflows ORDER BY updated_at DESC").fetchall()
         self.cbb_flows["values"] = [r[0] for r in rows]
         if rows and not self.cbb_flows.get():
             self.cbb_flows.set(rows[0][0])
 
     def _save_workflow(self):
+        if self.db is None:
+            messagebox.showerror(APP_TITLE, S("db_unavailable").format(DB_PATH, "-"))
+            return
         name = self.var_flowname.get().strip() or self.cbb_flows.get().strip()
         if not name:
             messagebox.showinfo(APP_TITLE, S("need_name"))
@@ -1881,11 +2191,17 @@ class App(tk.Tk):
         if self.db.execute("SELECT 1 FROM workflows WHERE name=?", (name,)).fetchone():
             if not messagebox.askyesno(APP_TITLE, S("overwrite").format(name)):
                 return
-        self.db.execute(
-            "INSERT INTO workflows(name, steps, updated_at) VALUES(?,?,?) "
-            "ON CONFLICT(name) DO UPDATE SET steps=excluded.steps, updated_at=excluded.updated_at",
-            (name, json.dumps(self.steps, ensure_ascii=False), time.strftime("%Y-%m-%d %H:%M:%S")))
-        self.db.commit()
+        try:
+            self.db.execute(
+                "INSERT INTO workflows(name, steps, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(name) DO UPDATE SET steps=excluded.steps, updated_at=excluded.updated_at",
+                (name, json.dumps(self.steps, ensure_ascii=False), time.strftime("%Y-%m-%d %H:%M:%S")))
+            self.db.commit()
+        except Exception as e:
+            # D-06: 磁盘满/库损坏不再只 traceback 到黑洞 stderr，弹窗如实报错
+            self._log(f"保存流程失败: {e}")
+            messagebox.showerror(APP_TITLE, S("flow_save_failed").format(e))
+            return
         self.var_flowname.set(name)
         self.cbb_flows.set(name)
         self._refresh_flow_list()
@@ -1893,11 +2209,19 @@ class App(tk.Tk):
         self._log(f"流程保存: {name} ({len(self.steps)} 步)")
 
     def _load_workflow(self):
+        if self.db is None:
+            messagebox.showerror(APP_TITLE, S("db_unavailable").format(DB_PATH, "-"))
+            return
         name = self.cbb_flows.get().strip() or self.var_flowname.get().strip()
         if not name:
             messagebox.showinfo(APP_TITLE, S("choose_load"))
             return
-        row = self.db.execute("SELECT steps FROM workflows WHERE name=?", (name,)).fetchone()
+        try:
+            row = self.db.execute("SELECT steps FROM workflows WHERE name=?", (name,)).fetchone()
+        except Exception as e:
+            self._log(f"加载流程失败: {e}")
+            messagebox.showerror(APP_TITLE, S("flow_load_failed").format(e))
+            return
         if not row:
             messagebox.showinfo(APP_TITLE, S("not_found").format(name))
             return
@@ -1910,14 +2234,22 @@ class App(tk.Tk):
         self.status_var.set(S("flow_loaded").format(name, len(self.steps)))
 
     def _delete_workflow(self):
+        if self.db is None:
+            messagebox.showerror(APP_TITLE, S("db_unavailable").format(DB_PATH, "-"))
+            return
         name = self.cbb_flows.get().strip()
         if not name:
             messagebox.showinfo(APP_TITLE, S("choose_delete"))
             return
         if not messagebox.askyesno(APP_TITLE, S("confirm_delete").format(name)):
             return
-        self.db.execute("DELETE FROM workflows WHERE name=?", (name,))
-        self.db.commit()
+        try:
+            self.db.execute("DELETE FROM workflows WHERE name=?", (name,))
+            self.db.commit()
+        except Exception as e:
+            self._log(f"删除流程失败: {e}")
+            messagebox.showerror(APP_TITLE, S("flow_delete_failed").format(e))
+            return
         self._refresh_flow_list()
         self.status_var.set(S("flow_deleted").format(name))
 
@@ -1933,12 +2265,28 @@ class App(tk.Tk):
                     except Exception:
                         pass
         self._pick_close()
+        if self._run_stop is not None:
+            self._run_stop.set()  # D-03: 退出前显式叫醒还在跑的 worker
+        # D-17: 停全局热键监听，退出后不再残留 F9/F10 系统钩子
+        if self._hk_listener is not None:
+            try:
+                self._hk_listener.stop()
+            except Exception:
+                pass
+            self._hk_listener = None
         try:
             self.db.close()
         except Exception:
             pass
+        _release_single_instance()  # D-07: 释放单实例锁
         self.destroy()
 
 
 if __name__ == "__main__":
+    if not _acquire_single_instance():  # D-07: 双开=全局热键互踩 + SQLite 写冲突，一律拦截
+        _r = tk.Tk()
+        _r.withdraw()
+        messagebox.showinfo(APP_TITLE, S("already_running"))
+        _r.destroy()
+        sys.exit(0)
     App().mainloop()
